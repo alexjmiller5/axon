@@ -100,6 +100,8 @@ def _alias_pattern(alias: str) -> re.Pattern:
     return re.compile(rf"(?<![\w.]){words}(?![\w.])", re.IGNORECASE)
 
 
+# Automatic dispatch takes only these; the hub bills every row a pull returns.
+OPEN_AI = {"lane": "AI", "status": "To Do"}
 QUOTA_WAIT_ALERT = timedelta(minutes=30)
 
 
@@ -123,10 +125,9 @@ class Dispatcher:
             self.handle(row)
         if self.settings.due_tasks_enabled:
             self.handle_ids(self.handoffs.pending_automatic())
-            for row in self.hub.rows(TABLE, COLUMNS, {"lane": "AI"}):
+            for row in self.hub.rows(TABLE, COLUMNS, OPEN_AI):
                 if (
                     self.automatic(row)
-                    and row.get("status") == "To Do"
                     and not row.get("deleted_at")
                     and row.get("due_date")
                     and row.get("agent_sessions") in (None, "")
@@ -241,7 +242,7 @@ class Dispatcher:
             raise HubError("location unavailable for due preview")
         return [
             row
-            for row in self.hub.rows(TABLE, COLUMNS, {"lane": "AI"})
+            for row in self.hub.rows(TABLE, COLUMNS, OPEN_AI)
             if self.automatic(row)
             and self.eligible(row, now=now, zone=zone)
             and self.handoffs.read(row["id"]) not in ("delivering", "delivered")

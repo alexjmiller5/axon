@@ -46,6 +46,16 @@ def test_five_am_boundary_and_restart_never_launch_twice(tmp_path):
     assert h.tabs == 1 and h.verbs().count("agent prompt") == 1
 
 
+def test_a_pass_never_reads_closed_ai_tasks(tmp_path):
+    d, f, h, _, _ = setup(tmp_path)
+    f.rows |= {f"done{i}": f.row(id=f"done{i}", title="x", status="Completed") for i in range(450)}
+    seen, rows = [], d.hub.rows
+    d.hub.rows = lambda *a: seen.append(rows(*a)) or seen[-1]
+    d.reconcile()
+    d.due_candidates()
+    assert h.tabs == 1 and max(map(len, seen)) == 1
+
+
 @pytest.mark.parametrize(
     ("due", "before", "after"),
     [
