@@ -309,10 +309,12 @@ your scheduler. Only run one installed rule per name on a host.
   the rearm value resets the levels. State survives process restarts.
   Rex prefers Codex when quota permits and the title names no agent. Each
   alert has its own task and delivery receipt. The rule remembers its last
-  32 incident IDs across recovery. It queues one prompt on the newest
-  available Codex worker, including tabs moved to another Rex session.
-  If none is available, normal dispatch starts one replacement. Claude
-  supports initial prompts only. To include an existing cleanup conversation,
+  32 incident IDs across recovery. It sends one prompt to the newest open
+  Codex or Claude worker whose agent has quota left, including tabs moved
+  to another Rex session. A Claude tab gets it through `agent-wake deliver`,
+  which waits for the running turn to end and for an empty input box. If no
+  worker is open, or `agent-wake` is not installed for Claude, normal
+  dispatch starts one replacement. To include an existing cleanup conversation,
   use `agent-dispatch trigger remember RULE --task TASK_UUID` with its
   verified dispatch task ID. This changes only the rule's candidate list.
 - A schedule fires once per local occurrence. It considers the most

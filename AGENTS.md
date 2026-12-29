@@ -44,7 +44,9 @@ agent choice, install and service setup.
   incident state and create-only task requests. Each rule uses normal dispatch
   eligibility and launch receipts through the Soma consumer. Disk rules with
   `step_bytes` retain the lowest pending level and serialize cleanup tasks.
-  Reuse the newest live Codex worker from the same disk rule across recovery and Rex moves. Verify its exact block and thread before queueing.
+  Reuse the newest live Codex or Claude worker from the same disk rule across recovery and Rex moves. Verify its exact block before sending.
+  Claude follow-ups go through `agent-wake deliver` and count as accepted once the transcript shows them.
+  Worker receipts named in trigger state outlive their closed tasks, so the next alert can find the tab.
   Only local trigger state links the previous task to the current one.
 - `src/agent_dispatch/main.py` - the watch loop and CLI, including trigger commands.
 - `nix/darwin.nix` - `services.agent-dispatch` (generic options only).

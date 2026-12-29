@@ -1,6 +1,7 @@
 import pytest
 import os
 import json
+import subprocess
 from pathlib import Path
 from unittest.mock import Mock, patch
 
@@ -525,3 +526,94 @@ def test_claude_sign_in_lapse_after_receipt_relaunches_once(tmp_path):
         dispatcher.handle(fake.rows[TASK])
     assert sum(call.args[0] == "run" for call in runtime.run_rex.call_args_list) == 1
     assert runtime.get(agent_name(TASK), TASK)["launched"] is True
+
+
+def claude_disk_rig(tmp_path, *, name="claude", quota=None):
+    """A finished Claude cleanup, its open tab, and a new disk alert."""
+    fake, native, runtime, dispatcher = setup(tmp_path)
+    runtime.claude_home = tmp_path / "claude"
+    runtime.claude_enabled = True
+    dispatcher.quota = lambda: quota or {"codex": 100, "claude": 100}
+    second = "2" * 32
+    prior = {
+        "task": TASK,
+        "session": "session:00000000-0000-4000-8000-000000000099",  # moved or renamed since
+        "sockets": ["old", "old"],
+        "cwd": str(tmp_path),
+        "label": "Free Disk Space",
+        "kind": "claude",
+        "thread": THREAD,
+        "executable": "/fixture/bin/claude",
+        "args": [],
+        "launched": True,
+        "bootstrap": "first",
+        "block": BLOCK,
+    }
+    path = runtime.worker_path(agent_name(TASK))
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(prior))
+    fake.edit(TASK, status="Completed", dispatch="Started")
+    fake.request(second, "Free disk space")
+    (tmp_path / "triggers").mkdir()
+    (tmp_path / "triggers" / "disk.json").write_text(
+        json.dumps(dict(task=second, workers=[TASK], level_bytes=30, reading=dict(free_bytes=28)))
+    )
+    original = runtime.run_rex.side_effect
+
+    def rex(*args):
+        if args[0] == "api":
+            return {"foreground": {"name": name, "user_id": os.geteuid(), "cwd": str(tmp_path)}}
+        return original(*args)
+
+    runtime.run_rex.side_effect = rex
+    return fake, native, runtime, dispatcher, second
+
+
+def opened(runtime):
+    return sum(call.args[0] == "run" for call in runtime.run_rex.call_args_list)
+
+
+def test_disk_followup_goes_to_the_open_claude_tab(tmp_path):
+    fake, native, runtime, dispatcher, second = claude_disk_rig(tmp_path)
+    dispatcher.prune_receipts()  # a completed cleanup must stay findable
+    with patch("agent_dispatch.rex_runtime.subprocess.run") as run:
+        dispatcher.handle(fake.rows[second])
+        dispatcher.handle(fake.rows[second])
+    (call,) = run.call_args_list
+    command = call.args[0]
+    assert command[:6] == ["agent-wake", "deliver", "claude", THREAD, "--key", second]
+    message = command[command.index("--say") + 1]
+    assert "28 bytes" in message and "\n" not in message
+    assert opened(runtime) == 0 and native.started == 0
+    assert fake.rows[second]["dispatch"] == "Requested"
+
+    transcript = runtime.claude_home / "projects" / "p" / f"{THREAD}.jsonl"
+    transcript.parent.mkdir(parents=True)
+    content = f"{message} After handling this wake, run `agent-wake ack 1`."
+    transcript.write_text(
+        json.dumps({"type": "user", "sessionId": THREAD, "message": {"content": content}}) + "\n"
+    )
+    dispatcher.handle(fake.rows[second])
+    assert fake.rows[second]["dispatch"] == "Started"
+
+
+def test_refused_claude_followup_is_sent_again(tmp_path):
+    fake, _, runtime, dispatcher, second = claude_disk_rig(tmp_path)
+    runtime_identity = runtime.identity
+    refused = subprocess.CalledProcessError(1, "agent-wake")
+    with patch("agent_dispatch.rex_runtime.subprocess.run", side_effect=[refused, None]) as run:
+        dispatcher.handle(fake.rows[second])
+        runtime.identity = lambda: ("restarted", *runtime_identity()[1:])
+        dispatcher.handle(fake.rows[second])
+        dispatcher.handle(fake.rows[second])
+    assert run.call_count == 2 and opened(runtime) == 0
+
+
+def test_closed_or_unusable_claude_tab_gets_a_new_worker(tmp_path):
+    cases = {"closed": dict(name="zsh"), "quota": dict(quota={"codex": 100, "claude": None})}
+    for case, options in cases.items():
+        (tmp_path / case).mkdir()
+        fake, native, runtime, dispatcher, second = claude_disk_rig(tmp_path / case, **options)
+        with patch("agent_dispatch.rex_runtime.subprocess.run") as run:
+            dispatcher.handle(fake.rows[second])
+        assert native.started == 1 and not run.called, case

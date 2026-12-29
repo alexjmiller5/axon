@@ -138,11 +138,15 @@ class Dispatcher:
         workers = getattr(self.backend, "workers", None)
         if workers is None or not workers.is_dir():
             return
+        reusable = {t for state in self.trigger_states() for t in state.get("workers") or ()}
+        reusable |= {state.get("task") for state in self.trigger_states()}
         for path in workers.iterdir():
             try:
                 task = json.loads(path.read_text())["task"]
             except (OSError, ValueError, KeyError, TypeError):
                 continue
+            if task in reusable:
+                continue  # The next alert finds the open conversation through this receipt.
             row = self.read(task)
             if not row or row["status"] not in ("Completed", "Canceled"):
                 continue
@@ -453,13 +457,18 @@ class Dispatcher:
             log.warning("automatic task held", task=row["id"], reason=type(error).__name__)
             return False
 
+    def trigger_states(self) -> list[dict]:
+        states = []
+        for path in (self.settings.state_dir / "triggers").glob("*.json"):
+            try:
+                states.append(json.loads(path.read_text()))
+            except (OSError, ValueError):
+                continue
+        return states
+
     def disk_context(self, task: str) -> dict:
         if isinstance(self.backend, RexCodex):
-            for path in (self.settings.state_dir / "triggers").glob("*.json"):
-                try:
-                    state = json.loads(path.read_text())
-                except (OSError, ValueError):
-                    continue
+            for state in self.trigger_states():
                 if state.get("task") == task and state.get("level_bytes"):
                     return state
         return {}
@@ -497,10 +506,14 @@ class Dispatcher:
             else {}
         )
         self.handoffs.write(row["id"], "blank", automatic=self.automatic(row))
-        reused = spec.kind == "codex" and any(
-            self.backend.reuse(name, row["id"], agent_name(prior), prior, destination["session"])
-            for prior in previous or ()
-            if prior and prior != row["id"]
+        priors = [prior for prior in previous or () if prior and prior != row["id"]]
+        left = self.quota() if priors else {}
+        usable = {k for k in KINDS if (left.get(k) or 0) >= self.settings.min_quota_percent}
+        reused = any(
+            self.backend.reuse(
+                name, row["id"], agent_name(prior), prior, destination["session"], usable
+            )
+            for prior in priors
         )
         if not reused:
             tab = self.backend.start(

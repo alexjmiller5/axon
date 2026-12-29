@@ -153,9 +153,10 @@ class RexCodex:
             raise BackendError("not_ready", "Cannot read the Rex worker receipt") from None
         try:
             self.check_session_id(worker["session"])
-            if (task is not None and worker["task"] != task) or tuple(
-                worker["sockets"]
-            ) != self.identity():
+            # A reused Claude tab is found by its block, so a server restart does not matter.
+            if (task is not None and worker["task"] != task) or (
+                not worker.get("reused") and tuple(worker["sockets"]) != self.identity()
+            ):
                 raise BackendError("not_ready", "Rex worker receipt needs reconciliation")
             if not worker.get("block"):
                 if worker.get("kind") == "claude" and not worker.get("launched"):
@@ -171,11 +172,21 @@ class RexCodex:
         except UNAVAILABLE:
             raise BackendError("not_ready", "Cannot verify the Rex worker receipt") from None
 
-    def reuse(self, name, task, prior_name, prior_task, session):
-        """Bind a new delivery receipt to a live, previously dispatched Codex thread."""
+    def reuse(self, name, task, prior_name, prior_task, session, usable):
+        """Bind a new delivery receipt to a live, previously dispatched conversation."""
+        if worker := self.claude_worker(prior_name, prior_task):
+            if "claude" not in usable or not worker.get("block") or not shutil.which("agent-wake"):
+                return False
+            if not self.foreground(worker):
+                return False
+            worker.update(task=task, reused=True, launched=False)
+            durable_write(self.worker_path(name), json.dumps(worker))
+            return True
+        if "codex" not in usable:
+            return False
         try:
             worker = self.get(prior_name, prior_task)
-            if worker.get("kind") == "claude" or worker["session"] != session:
+            if worker["session"] != session:
                 return False
             self.ready(prior_name)
             thread = self.call_codex("thread/read", {"threadId": worker["thread"]})["thread"]
@@ -273,6 +284,8 @@ class RexCodex:
 
     def ready(self, name):
         worker = self.get(name)
+        if worker.get("reused"):
+            return  # Agent Wake holds the message for a busy tab and reopens a closed one.
         if worker.get("kind") == "claude" and not worker.get("launched"):
             if not Path(worker["cwd"]).is_dir():
                 raise BackendError("not_ready", "The launch directory is unavailable")
@@ -282,6 +295,11 @@ class RexCodex:
             except UNAVAILABLE:
                 pass
             raise BackendError("auth_pending", "Claude native sign-in is unavailable")
+        if not self.foreground(worker):
+            raise BackendError("not_ready", "The exact Rex block is unavailable")
+
+    def foreground(self, worker):
+        """Whether the worker's own agent is what its Rex block is running."""
         try:
             result = self.run_rex(
                 "api",
@@ -292,15 +310,13 @@ class RexCodex:
                 json.dumps({"block_id": worker["block"]}),
             )
             process = result["foreground"] or {}
-            if (
-                process.get("name") == "codex"
+            return (
+                process.get("name") == worker.get("kind", "codex")
                 and process.get("user_id") == os.geteuid()
                 and Path(process["cwd"]).resolve() == Path(worker["cwd"]).resolve()
-            ):
-                return
+            )
         except UNAVAILABLE:
-            pass
-        raise BackendError("not_ready", "The exact Rex block is unavailable")
+            return False
 
     @staticmethod
     def title_guidance(worker):
@@ -341,6 +357,8 @@ class RexCodex:
     def prompt(self, name, text, title="", extra=""):
         self.ready(name)
         worker = self.get(name)
+        if worker.get("reused"):
+            return self.message_claude(name, worker, self.bootstrap(worker, text, title, extra))
         if worker.get("kind") == "claude":
             return self.launch_claude(name, worker, self.bootstrap(worker, text, title, extra))
         text = (
@@ -357,6 +375,26 @@ class RexCodex:
             status = "uncertain"
         if status != "accepted":
             raise BackendError("delivery_pending", f"Codex delivery is {status}")
+
+    def message_claude(self, name, worker, bootstrap):
+        """Hand a follow-up to Agent Wake, which types it once the tab is idle."""
+        if worker.get("launched"):
+            raise BackendError("delivery_pending", "Claude message already attempted")
+        # One line: a newline typed into the tab could submit half the message.
+        worker.update(launched=True, bootstrap=" ".join(bootstrap.split()))
+        path = self.worker_path(name)
+        durable_write(path, json.dumps(worker))
+        command = ["agent-wake", "deliver", "claude", worker["thread"], "--key", worker["task"]]
+        command += ["--cwd", worker["cwd"], "--say", worker["bootstrap"]]
+        try:
+            subprocess.run(command, capture_output=True, check=True, timeout=30)
+        except (FileNotFoundError, subprocess.CalledProcessError):
+            # Nothing was saved, so the next pass may send it again.
+            durable_write(path, json.dumps({**worker, "launched": False}))
+            raise BackendError("delivery_pending", "Agent Wake refused the message") from None
+        except (OSError, subprocess.SubprocessError):
+            raise BackendError("delivery_pending", "Agent Wake outcome is unknown") from None
+        raise BackendError("delivery_pending", "Waiting for Claude to receive the message")
 
     def launch_claude(self, name, worker, bootstrap):
         if worker.get("launched"):
@@ -412,6 +450,11 @@ class RexCodex:
                         part["text"] for part in content if part.get("type") == "text"
                     )
                 if content == worker["bootstrap"]:
+                    return True
+                # Agent Wake adds its own acknowledgement line after a follow-up.
+                if worker.get("reused") and worker["bootstrap"] in " ".join(
+                    (content or "").split()
+                ):
                     return True
         return False
 
