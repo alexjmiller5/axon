@@ -19,7 +19,7 @@ from zoneinfo import ZoneInfo
 import httpx
 import structlog
 
-from . import accounts
+from . import accounts, tabs
 from .accounts import parse_quota  # noqa: F401 - re-exported for callers
 from .config import AgentSpec, Settings
 from .errors import BackendError
@@ -60,7 +60,6 @@ RESUME = re.compile(
     r"cd (?P<cwd>.+?) && (?:claude --resume|(?P<codex>codex resume)) "
     r"(?P<id>[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})"
 )
-CANNOT_RESUME = 4
 
 DEFAULT_PROMPT = """\
 Axon sent you one task to work: soma `tasks` row {task_id} - "{title}".
@@ -297,10 +296,13 @@ class Dispatcher:
                 continue  # the task changed under us; the next pass re-reads it
             if done:
                 path.unlink(missing_ok=True)
+            elif done is None:
+                path.rename(path.with_suffix(".uncertain"))  # kept as a receipt, never replayed
 
-    def route(self, task: str, key: str, say: str) -> bool:
+    def route(self, task: str, key: str, say: str) -> bool | None:
         """True once the message needs nothing more: its conversation has it, a new
-        agent was requested for it, or its task is closed."""
+        agent was requested for it, or its task is closed. False to try again on the
+        next pass. None when a send was attempted with an unknown outcome."""
         row = self.read(task)
         if not row or row["deleted_at"] or row["status"] in ("Completed", "Canceled"):
             log.info("route dropped", key=key, task=task, reason="task closed or unknown")
@@ -313,15 +315,13 @@ class Dispatcher:
         if found:
             kind = "codex" if found[-1]["codex"] else "claude"
             cwd = os.path.expanduser(found[-1]["cwd"].strip("'\""))
-            command = [*self.settings.deliver_command, kind, found[-1]["id"]]
-            command += ["--cwd", cwd, "--key", key, "--say", say]
-            code = subprocess.run(command, capture_output=True, timeout=60).returncode
-            if code == 0:
+            code, reason = tabs.deliver(kind, found[-1]["id"], say, cwd=cwd)
+            if code == tabs.DELIVERED:
                 log.info("routed", key=key, task=task, why="conversation")
                 return True
-            if code != CANNOT_RESUME:
-                log.warning("route held", key=key, task=task, reason=f"deliver exit {code}")
-                return False
+            if code != tabs.CANNOT_RESUME:
+                log.warning("route held", key=key, task=task, reason=reason)
+                return False if code == tabs.BUSY else None
         zone = ZoneInfo(self.settings.time_zone) if self.settings.time_zone else None
         today = self.clock().astimezone(zone).date().isoformat()
         note = f"{today}: {say}"

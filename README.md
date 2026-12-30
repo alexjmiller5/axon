@@ -193,14 +193,82 @@ axon route <task id> --key <unique key> --say "<text for the agent>"
 
 The command only queues the message in the state directory and needs no hub
 settings; the same key is queued once. On its next pass (at most about 30
-seconds) the daemon sends it to the newest conversation recorded on the task
-through `deliverCommand` (default `agent-wake deliver`), reopening a closed one.
+seconds) the daemon makes one delivery attempt (see "Conversations and Rex
+tabs") to the newest conversation recorded on the task, reopening a closed one.
 When no conversation can be resumed it appends the text to the task's notes,
 sets `dispatch = Requested` and pulls a future due date to today, so a new agent
-starts with the message. A paused task or a failed delivery keeps the message
-queued; a closed or unknown task drops it. `--say` goes into notes and prompts
+starts with the message. A paused task or a busy conversation keeps the message
+queued for the next pass; a closed or unknown task drops it. A send whose
+outcome is unknown is never repeated: its queue file is kept beside the queue
+as `<key>.uncertain`. `--say` goes into notes and prompts
 verbatim: pass a pointer to the content (an ID, a command to run), never the
 untrusted content itself.
+
+## Conversations and Rex tabs
+
+Axon owns getting text into an existing agent conversation and the Rex tab that
+conversation lives in. These commands use the standard library only and keep
+their state in `rex/` under the state directory (`AXON_STATE_DIR`, else
+`$XDG_STATE_HOME/axon`, else `~/.local/state/axon`). The daemon, the hooks and
+every caller must see the same state directory.
+
+```sh
+axon deliver claude|codex|pi SESSION --say TEXT [--cwd DIR] [--id ID] [--resume]
+axon waiting claude|codex|pi SESSION [--kind KIND]... [--keep-open]
+axon waiting claude|codex|pi SESSION --clear
+axon rex-hook claude|codex|pi start|stop
+axon register-pi
+```
+
+`deliver` makes one synchronous attempt and prints a one-line reason on stderr
+when it does not exit 0:
+
+| Exit | Meaning | Caller |
+| --- | --- | --- |
+| 0 | Delivered, handed to the agent's own queue, or the closed conversation was reopened with the text as its prompt | done |
+| 75 | Busy, nothing was sent: a turn is running, a dialog is open, the user is typing, the pane is gone while the conversation still runs somewhere, the Pi inbox is busy or gone, or reopening failed before launch | try again later |
+| 4 | The conversation cannot be resumed on this Mac: no transcript, or nowhere to reopen it | do not retry |
+| 1 | Outcome uncertain | never send again |
+
+- **Claude** gets the text typed into its Rex pane, followed by Enter, when the
+  pane's last turn ended and its input box is empty. The pane is the one whose
+  turn hook most recently reported the conversation. Axon never types into a
+  pane whose recorded conversation or foreground program differs. When the pane
+  is gone, the conversation is reopened in a new Rex tab with the text as its
+  prompt, but only on proof that no Claude process on this Mac has it open. It
+  reopens in the folder and Rex session recorded when Axon closed its tab, else
+  in `--cwd`, else in the home folder; when that Rex session no longer exists,
+  in the session named by `AXON_REX_REOPEN_SESSION` (created if missing), else
+  Rex's default. `AXON_CLAUDE_COMMAND` is the JSON argument list that starts
+  Claude (default `["claude"]`).
+- **Codex** gets `codex queue --thread SESSION --message TEXT`, with `--resume`
+  when asked. A queue command that fails or times out after it started is
+  uncertain.
+- **Pi** gets the text through the inbox socket its extension registered with
+  `axon register-pi` (`AXON_PI_SOCKET`); `--id` lets the inbox recognise a
+  message it already accepted.
+
+`waiting` records what a conversation is waiting on; the caller sends the full
+current set on every change, or `--clear`. Register `axon rex-hook AGENT start`
+on the agent's turn start (`UserPromptSubmit`) and `axon rex-hook AGENT stop` on
+its turn end (`Stop`); Codex and Claude pass the hook payload on standard
+input, Pi calls them from its extension with `PI_SESSION_FILE` set. From these
+Axon manages the tab:
+
+- A single-pane tab moves to the Rex session **Verdict Review Pending** while
+  the kind `verdict` is waiting, and to **Agent Wake Pending** for other waits
+  (`AXON_REX_REVIEW_SESSION` and `AXON_REX_WAIT_SESSION` rename them). When
+  nothing is left it returns to its original session without taking focus.
+  Turn hooks retry missed moves. Split tabs and tabs moved by hand stay put.
+- A Codex app-server session without `REX_BLOCK` is matched to the single local
+  `codex --remote unix://... resume <thread>` client, verified as the pane's
+  foreground process. Missing or ambiguous clients leave tabs in place.
+- Once a minute the daemon closes each parked Claude tab that has waited
+  `AXON_CLOSE_AFTER` seconds (default 900; `0` never closes) since it was
+  parked and since its last turn ended. A tab stays open while a shell command
+  started by that Claude is running, while a turn is running or the input box
+  holds text, and when the wait was recorded with `--keep-open`. Codex and Pi
+  tabs stay parked. The next `deliver` reopens the conversation where it was.
 
 ## Accounts
 
@@ -278,7 +346,7 @@ services.axon = {
 
 It runs `axon watch` as a kept-alive launchd user agent in the login
 session (so it can read the Keychain and reach the user's Rex server); the log
-is `~/.local/state/axon/axon.log`. `rex` and `quota-axi`
+is `~/.local/state/axon/axon.log`. `rex`, `quota-axi` and the agents
 must be on the daemon's `path` (default: the user's and the system's Nix
 profiles). Claude quota needs quota-axi's one-time Keychain grant
 (`quota-axi --allow-keychain-prompt` from a desktop terminal).
@@ -339,10 +407,9 @@ your scheduler. Only run one installed rule per name on a host.
   alert has its own task and delivery receipt. The rule remembers its last
   32 incident IDs across recovery. It sends one prompt to the newest open
   Codex or Claude worker whose agent has quota left, including tabs moved
-  to another Rex session. A Claude tab gets it through `agent-wake deliver`,
-  which waits for the running turn to end and for an empty input box. If no
-  worker is open, or `agent-wake` is not installed for Claude, normal
-  dispatch starts one replacement. To include an existing cleanup conversation,
+  to another Rex session. A Claude tab gets it typed once its running turn has
+  ended and its input box is empty; until then each pass tries again. If no
+  worker is open, normal dispatch starts one replacement. To include an existing cleanup conversation,
   use `axon trigger remember RULE --task TASK_UUID` with its
   verified dispatch task ID. This changes only the rule's candidate list.
 - A schedule fires once per local occurrence. It considers the most

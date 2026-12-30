@@ -1,7 +1,6 @@
 import pytest
 import os
 import json
-import subprocess
 from pathlib import Path
 from unittest.mock import Mock, patch
 
@@ -576,37 +575,35 @@ def opened(runtime):
 def test_disk_followup_goes_to_the_open_claude_tab(tmp_path):
     fake, native, runtime, dispatcher, second = claude_disk_rig(tmp_path)
     dispatcher.prune_receipts()  # a completed cleanup must stay findable
-    with patch("axon.rex_runtime.subprocess.run") as run:
+    with patch("axon.rex_runtime.tabs.deliver", return_value=(0, None)) as deliver:
         dispatcher.handle(fake.rows[second])
         dispatcher.handle(fake.rows[second])
-    (call,) = run.call_args_list
-    command = call.args[0]
-    assert command[:6] == ["agent-wake", "deliver", "claude", THREAD, "--key", second]
-    message = command[command.index("--say") + 1]
+    (call,) = deliver.call_args_list
+    assert call.args[:2] == ("claude", THREAD) and call.kwargs == {"cwd": str(tmp_path)}
+    message = call.args[2]
     assert "28 bytes" in message and "\n" not in message
     assert opened(runtime) == 0 and native.started == 0
     assert fake.rows[second]["dispatch"] == "Requested"
 
     transcript = runtime.claude_home / "projects" / "p" / f"{THREAD}.jsonl"
     transcript.parent.mkdir(parents=True)
-    content = f"{message} After handling this wake, run `agent-wake ack 1`."
     transcript.write_text(
-        json.dumps({"type": "user", "sessionId": THREAD, "message": {"content": content}}) + "\n"
+        json.dumps({"type": "user", "sessionId": THREAD, "message": {"content": message}}) + "\n"
     )
     dispatcher.handle(fake.rows[second])
     assert fake.rows[second]["dispatch"] == "Started"
 
 
-def test_refused_claude_followup_is_sent_again(tmp_path):
+def test_a_busy_claude_followup_is_sent_again_and_an_uncertain_one_is_not(tmp_path):
     fake, _, runtime, dispatcher, second = claude_disk_rig(tmp_path)
     runtime_identity = runtime.identity
-    refused = subprocess.CalledProcessError(1, "agent-wake")
-    with patch("axon.rex_runtime.subprocess.run", side_effect=[refused, None]) as run:
+    outcomes = [(75, "Agent is busy or blocked"), (1, "Delivery outcome: undeliverable")]
+    with patch("axon.rex_runtime.tabs.deliver", side_effect=outcomes) as deliver:
         dispatcher.handle(fake.rows[second])
         runtime.identity = lambda: ("restarted", *runtime_identity()[1:])
         dispatcher.handle(fake.rows[second])
         dispatcher.handle(fake.rows[second])
-    assert run.call_count == 2 and opened(runtime) == 0
+    assert deliver.call_count == 2 and opened(runtime) == 0
 
 
 def test_closed_or_unusable_claude_tab_gets_a_new_worker(tmp_path):
@@ -614,6 +611,6 @@ def test_closed_or_unusable_claude_tab_gets_a_new_worker(tmp_path):
     for case, options in cases.items():
         (tmp_path / case).mkdir()
         fake, native, runtime, dispatcher, second = claude_disk_rig(tmp_path / case, **options)
-        with patch("axon.rex_runtime.subprocess.run") as run:
+        with patch("axon.rex_runtime.tabs.deliver") as deliver:
             dispatcher.handle(fake.rows[second])
-        assert native.started == 1 and not run.called, case
+        assert native.started == 1 and not deliver.called, case

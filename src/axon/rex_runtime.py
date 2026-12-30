@@ -10,6 +10,7 @@ from uuid import UUID, uuid4
 
 from websockets.exceptions import WebSocketException
 
+from . import tabs
 from .handoffs import Handoffs, durable_write
 from .errors import BackendError
 from .rex_codex import ProtocolError, codex_rpc, socket_identity, submit
@@ -175,7 +176,7 @@ class RexCodex:
     def reuse(self, name, task, prior_name, prior_task, session, usable):
         """Bind a new delivery receipt to a live, previously dispatched conversation."""
         if worker := self.claude_worker(prior_name, prior_task):
-            if "claude" not in usable or not worker.get("block") or not shutil.which("agent-wake"):
+            if "claude" not in usable or not worker.get("block"):
                 return False
             if not self.foreground(worker):
                 return False
@@ -377,23 +378,22 @@ class RexCodex:
             raise BackendError("delivery_pending", f"Codex delivery is {status}")
 
     def message_claude(self, name, worker, bootstrap):
-        """Hand a follow-up to Agent Wake, which types it once the tab is idle."""
+        """Type a follow-up into the tab once it is idle; a busy tab is tried again next pass."""
         if worker.get("launched"):
             raise BackendError("delivery_pending", "Claude message already attempted")
         # One line: a newline typed into the tab could submit half the message.
         worker.update(launched=True, bootstrap=" ".join(bootstrap.split()))
         path = self.worker_path(name)
         durable_write(path, json.dumps(worker))
-        command = ["agent-wake", "deliver", "claude", worker["thread"], "--key", worker["task"]]
-        command += ["--cwd", worker["cwd"], "--say", worker["bootstrap"]]
-        try:
-            subprocess.run(command, capture_output=True, check=True, timeout=30)
-        except (FileNotFoundError, subprocess.CalledProcessError):
-            # Nothing was saved, so the next pass may send it again.
+        code, reason = tabs.deliver(
+            "claude", worker["thread"], worker["bootstrap"], cwd=worker["cwd"]
+        )
+        if code in (tabs.BUSY, tabs.CANNOT_RESUME):
+            # Nothing was sent, so the next pass may send it again.
             durable_write(path, json.dumps({**worker, "launched": False}))
-            raise BackendError("delivery_pending", "Agent Wake refused the message") from None
-        except (OSError, subprocess.SubprocessError):
-            raise BackendError("delivery_pending", "Agent Wake outcome is unknown") from None
+            raise BackendError("delivery_pending", f"Claude did not take the message: {reason}")
+        if code != tabs.DELIVERED:
+            raise BackendError("delivery_pending", f"Claude message outcome is unknown: {reason}")
         raise BackendError("delivery_pending", "Waiting for Claude to receive the message")
 
     def launch_claude(self, name, worker, bootstrap):
@@ -450,11 +450,6 @@ class RexCodex:
                         part["text"] for part in content if part.get("type") == "text"
                     )
                 if content == worker["bootstrap"]:
-                    return True
-                # Agent Wake adds its own acknowledgement line after a follow-up.
-                if worker.get("reused") and worker["bootstrap"] in " ".join(
-                    (content or "").split()
-                ):
                     return True
         return False
 

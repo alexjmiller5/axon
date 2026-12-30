@@ -7,6 +7,10 @@ axon retry-failed [--apply]  preview or requeue failed handoffs that never sent 
 axon prompt   print the prompt template in effect (copy it to edit)
 axon route TASK --key KEY --say TEXT   queue a message for a task's conversation
 axon trigger {preview,status,run} NAME   inspect or evaluate a persistent rule
+axon deliver AGENT SESSION --say TEXT [--cwd DIR] [--id ID] [--resume]   one send attempt
+axon waiting AGENT SESSION [--kind KIND]... [--keep-open] | --clear   park or return its tab
+axon rex-hook AGENT start|stop   turn hook of an agent in a Rex pane
+axon register-pi   save this Pi session's inbox
 """
 
 import json
@@ -19,6 +23,7 @@ from pathlib import Path
 
 import structlog
 
+from . import tabs
 from .config import CredentialError, Settings, _xdg, resolve_token
 from .triggers import trigger_cli
 from .dispatch import DEFAULT_PROMPT, Dispatcher, quota_axi
@@ -33,8 +38,15 @@ def watch(
 ):
     dirty, backoff, next_reconcile = True, 1.0, 0.0
     next_healthcheck = next_prune = 0.0
+    next_close = time.monotonic() + 60
     while iterations is None or iterations > 0:
         iterations = None if iterations is None else iterations - 1
+        if time.monotonic() >= next_close:
+            next_close = time.monotonic() + 60
+            try:
+                tabs.close_parked(time.time())
+            except Exception as error:  # noqa: BLE001 - tried again next minute
+                log.warning("could not close a waiting tab", error=type(error).__name__)
         try:
             if dirty or time.monotonic() >= next_reconcile:
                 dispatcher.reconcile()

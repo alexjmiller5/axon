@@ -14,7 +14,7 @@ dependencies = [
 ]
 
 [project.scripts]
-axon = "axon.main:cli"
+axon = "axon.cli:cli"
 axon-rex-codex = "axon.rex_codex:cli"
 agent-account = "axon.accounts:cli"
 

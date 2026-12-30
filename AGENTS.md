@@ -32,8 +32,21 @@ agent choice, install and service setup.
   `Started` / `Failed` patch. No usage on any account leaves the request queued.
 - Routed messages: `axon route` (in `main.py`) queues one file per key under
   `<state>/routes`; `Dispatcher.route_pending` delivers each on the next pass to
-  the task's newest resume line through `deliver_command`, or requests a new
-  agent. The queue file is removed only once the message needs nothing more.
+  the task's newest resume line through `tabs.deliver`, or requests a new
+  agent. The queue file is removed only once the message needs nothing more; a
+  busy conversation is retried, an uncertain send is renamed `<key>.uncertain`
+  and never replayed.
+- `src/axon/tabs.py` - text into an existing conversation and its Rex tab:
+  `deliver` (one attempt; exit 0 delivered, 75 busy and nothing sent, 4 cannot
+  be resumed here, 1 uncertain), `waiting` (what a conversation waits on, which
+  parks or returns its tab), `rex-hook` (turn records and parking) and
+  `register-pi`. `close_parked` closes waiting Claude tabs from the watch loop
+  and records where `deliver` reopens them. Standard library only: hooks run it
+  on every turn, so it never imports the rest of the package. State is
+  `<state>/rex`. Axon never reads another tool's state or calls back into its
+  callers.
+- `src/axon/cli.py` - the `axon` entry point; hands the tab commands to
+  `tabs.py` and imports `main.py` only for the others.
 - `src/axon/accounts.py` - `agent-account`: the account list, per-account
   quota-axi reads and `run`, which starts Claude or Codex on the first account
   with usage left. `nix/home.nix` installs it and links shared account-home
@@ -50,7 +63,7 @@ agent choice, install and service setup.
   eligibility and launch receipts through the Soma consumer. Disk rules with
   `step_bytes` retain the lowest pending level and serialize cleanup tasks.
   Reuse the newest live Codex or Claude worker from the same disk rule across recovery and Rex moves. Verify its exact block before sending.
-  Claude follow-ups go through `agent-wake deliver` and count as accepted once the transcript shows them.
+  Claude follow-ups go through `tabs.deliver` and count as accepted once the transcript shows them.
   Worker receipts named in trigger state outlive their closed tasks, so the next alert can find the tab.
   Only local trigger state links the previous task to the current one.
 - `src/axon/main.py` - the watch loop and CLI, including trigger commands.
