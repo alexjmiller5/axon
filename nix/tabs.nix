@@ -46,7 +46,8 @@ in
   config = lib.mkIf cfg.enable (lib.mkMerge [
     { xdg.configFile."axon/tabs.json".text = builtins.toJSON cfg.settings; }
     (lib.mkIf cfg.standalone {
-      home.packages = [ cfg.package ];
+      # Only the axon command: the package's other programs belong to other modules.
+      home.packages = [ (pkgs.writeShellScriptBin "axon" ''exec ${lib.getExe' cfg.package "axon"} "$@"'') ];
       launchd.agents.axon-tabs = {
         enable = true;
         config = {
