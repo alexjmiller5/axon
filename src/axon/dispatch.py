@@ -360,7 +360,6 @@ class Dispatcher:
                 task, f"Could not start an agent ({spec.kind}): {error}", automatic=automatic
             )
         log.info("dispatched", task=task, agent=name, kind=spec.kind, model=spec.model, why=why)
-        self.register_session(name, spec, row)
         self.mark(task, {"dispatch": "Started"}, automatic=automatic)
 
     def register_session(self, name: str, spec: AgentSpec, row: dict) -> None:
@@ -584,6 +583,8 @@ class Dispatcher:
                 row["id"],
                 **destination,
             )
+            # The session exists from here on, whether or not its prompt is accepted yet.
+            self.register_session(name, spec, row)
         try:
             return self.deliver(name, row)
         except BackendError:

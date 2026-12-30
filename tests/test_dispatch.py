@@ -1023,3 +1023,16 @@ def test_a_registry_failure_never_fails_the_dispatch(tmp_path):
     d, _, _ = dispatcher(tmp_path, fake, backend=backend)
     d.reconcile()
     assert fake.rows[TASK]["dispatch"] == "Started" and fake.sessions == []
+
+
+def test_a_session_is_registered_even_when_its_prompt_is_still_pending(tmp_path):
+    fake = FakeHub()
+    fake.request(TASK)
+    backend = FakeBackend(fail={"agent wait": BackendError("not_ready", "still starting")})
+    worker = tmp_path / "worker.json"
+    worker.write_text(json.dumps({"thread": "t-1", "block": "b1"}))
+    backend.worker_path = lambda name: worker
+    d, _, _ = dispatcher(tmp_path, fake, backend=backend)
+    d.reconcile()
+    assert fake.rows[TASK]["dispatch"] == "Requested"
+    assert [s["id"] for s in fake.sessions] == ["t-1"]
