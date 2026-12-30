@@ -181,6 +181,26 @@ Each launched session is recorded as a row of the hub's `agent_sessions` table:
 the harness's own conversation ID as the row ID, the task, agent, model, host,
 launch folder and Rex block. A failed registry write never fails the launch.
 
+## Routing a message to a task
+
+Another service on the same Mac that has something for a task's agent (mail
+arrived, a watch fired) runs:
+
+```sh
+axon route <task id> --key <unique key> --say "<text for the agent>"
+```
+
+The command only queues the message in the state directory and needs no hub
+settings; the same key is queued once. On its next pass (at most about 30
+seconds) the daemon sends it to the newest conversation recorded on the task
+through `deliverCommand` (default `agent-wake deliver`), reopening a closed one.
+When no conversation can be resumed it appends the text to the task's notes,
+sets `dispatch = Requested` and pulls a future due date to today, so a new agent
+starts with the message. A paused task or a failed delivery keeps the message
+queued; a closed or unknown task drops it. `--say` goes into notes and prompts
+verbatim: pass a pointer to the content (an ID, a command to run), never the
+untrusted content itself.
+
 ## Accounts
 
 `agent-account` runs Claude or Codex on a signed-in account with usage left.

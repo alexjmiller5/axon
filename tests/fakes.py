@@ -155,7 +155,7 @@ class FakeHub:
         return httpx.Response(200, json={"rows": out, "next_cursor": cursor})
 
     def patch(self, body):
-        assert set(body["values"]) <= {"dispatch", "notes"}, body["values"]
+        assert set(body["values"]) <= {"dispatch", "notes", "due_date"}, body["values"]
         row, revision = self.rows.get(body["id"]), body["expected_revision"]
         if self.conflicts:
             self.conflicts -= 1

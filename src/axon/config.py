@@ -86,6 +86,9 @@ class Settings(BaseSettings):
     default_agent: str | None = None  # No alias: use Claude’s configured model.
     fallback_agent: str = "codex"  # used when the default's provider has none
     quota_axi: str = "quota-axi"
+    # Sends a routed message to an existing conversation: KIND SESSION --cwd DIR
+    # --key KEY --say TEXT are appended; exit 4 means it cannot be resumed here.
+    deliver_command: list[str] = Field(default_factory=lambda: ["agent-wake", "deliver"])
     min_quota_percent: float = Field(default=1, ge=0, le=100)
 
     @field_validator("location_stream")

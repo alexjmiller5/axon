@@ -5,16 +5,21 @@ axon once     one reconciliation pass over Requested tasks, no polling
 axon due-preview  list eligible automatic tasks without launching or patching
 axon retry-failed [--apply]  preview or requeue failed handoffs that never sent a prompt
 axon prompt   print the prompt template in effect (copy it to edit)
+axon route TASK --key KEY --say TEXT   queue a message for a task's conversation
 axon trigger {preview,status,run} NAME   inspect or evaluate a persistent rule
 """
 
 import json
+import argparse
+import os
+import re
 import sys
 import time
+from pathlib import Path
 
 import structlog
 
-from .config import CredentialError, Settings, resolve_token
+from .config import CredentialError, Settings, _xdg, resolve_token
 from .triggers import trigger_cli
 from .dispatch import DEFAULT_PROMPT, Dispatcher, quota_axi
 from .hub import Hub, HubError
@@ -65,6 +70,35 @@ def watch(
             sleep(30)
 
 
+def route_cli(argv: list[str]) -> int:
+    """Queue a message for a task; the running daemon delivers it. Needs no hub settings."""
+    parser = argparse.ArgumentParser(prog="axon route", exit_on_error=False)
+    parser.add_argument("task")
+    parser.add_argument("--key", required=True, help="a message with the same key is queued once")
+    parser.add_argument("--say", required=True, help="text for the agent; never untrusted content")
+    try:
+        opts = parser.parse_args(argv)
+    except argparse.ArgumentError as error:
+        print(f"axon route: {error}", file=sys.stderr)
+        return 2
+    if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]{0,119}", opts.key):
+        print("axon route: --key takes letters, digits, dot, dash and underscore", file=sys.stderr)
+        return 2
+    state = os.environ.get("AXON_STATE_DIR")
+    routes = (Path(state) if state else _xdg("XDG_STATE_HOME", ".local/state")) / "routes"
+    routes.mkdir(parents=True, exist_ok=True)
+    draft = routes / f".{opts.key}.{os.getpid()}.tmp"
+    draft.write_text(json.dumps({"task": opts.task, "say": opts.say}))
+    try:
+        os.link(draft, routes / f"{opts.key}.json")  # atomic, and never replaces a queued one
+        print(f"queued {opts.key}")
+    except FileExistsError:
+        print(f"already queued {opts.key}")
+    finally:
+        draft.unlink()
+    return 0
+
+
 def cli(argv: list[str] | None = None) -> int:
     previous = structlog.get_config()
     try:
@@ -78,6 +112,8 @@ def _cli(argv: list[str] | None = None) -> int:
     command = args[0] if args else "--help"
     if command == "trigger":
         return trigger_cli(args[1:])
+    if command == "route":
+        return route_cli(args[1:])
     if command not in ("watch", "once", "prompt", "due-preview", "retry-failed"):
         print(__doc__.strip(), file=sys.stderr)
         return 0 if command in ("-h", "--help") else 2

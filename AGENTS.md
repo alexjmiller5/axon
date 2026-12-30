@@ -30,6 +30,10 @@ agent choice, install and service setup.
   `agents` table, then quota-axi), the `agent_sessions` registry row, selected backend start bare ->
   wait idle -> prompt (a stalled prompt gets Enter, never a resend), then the
   `Started` / `Failed` patch. No usage on any account leaves the request queued.
+- Routed messages: `axon route` (in `main.py`) queues one file per key under
+  `<state>/routes`; `Dispatcher.route_pending` delivers each on the next pass to
+  the task's newest resume line through `deliver_command`, or requests a new
+  agent. The queue file is removed only once the message needs nothing more.
 - `src/axon/accounts.py` - `agent-account`: the account list, per-account
   quota-axi reads and `run`, which starts Claude or Codex on the first account
   with usage left. `nix/home.nix` installs it and links shared account-home
@@ -106,7 +110,7 @@ Consumer of the Soma hub through its supported API with its own enrolled
 profile credential (`axon-v1`): `subscriptions:consume:<id>`,
 `tables:read:tasks` (the hub requires a whole-table read for a subscription
 consumer), column reads `id,updated_at,hub_at,dispatch,notes` and patches of
-`dispatch,notes` only, `tables:read:agents` (required agents and title aliases)
+`dispatch,notes,due_date` only (`due_date` for routed messages), `tables:read:agents` (required agents and title aliases)
 and `tables:write:agent_sessions` (one registry row per launched session,
 insert only). Automatic due dispatch additionally requires the consumer's
 exact `streams:read:<location-stream>` grant. No files or other tables.

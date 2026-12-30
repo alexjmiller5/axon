@@ -7,6 +7,7 @@ every decision re-reads the row, so redelivered events and restarts are safe.
 """
 
 import json
+import os
 import re
 import socket
 import subprocess
@@ -48,6 +49,17 @@ COLUMNS = [
 ]
 KINDS = ("claude", "codex")
 AGENT_COLUMNS = ["id", "name", "harness", "model", "effort", "deleted_at"]
+# Historical/ambiguous pause prose stays held until explicitly cleared.
+PAUSED = re.compile(
+    r"^\s*(?:#{1,6}\s*)?(?:\d{4}-\d{2}-\d{2}[: ]+)?(?:PAUSED\b|USER-DEFERRED\b|DEFERRED\b|ON HOLD\b|Resume only when\b)",
+    re.IGNORECASE | re.MULTILINE,
+)
+# A resume line a session recorded on its task.
+RESUME = re.compile(
+    r"cd (?P<cwd>.+?) && (?:claude --resume|(?P<codex>codex resume)) "
+    r"(?P<id>[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})"
+)
+CANNOT_RESUME = 4
 
 DEFAULT_PROMPT = """\
 Axon sent you one task to work: soma `tasks` row {task_id} - "{title}".
@@ -124,6 +136,7 @@ class Dispatcher:
 
     def reconcile(self) -> None:
         """Every task still Requested, whether or not its event was seen."""
+        self.route_pending()
         for row in self.hub.rows(TABLE, COLUMNS, {"dispatch": "Requested"}):
             self.handle(row)
         if self.settings.due_tasks_enabled:
@@ -248,6 +261,64 @@ class Dispatcher:
             and self.eligible(row, now=now, zone=zone)
             and self.handoffs.read(row["id"]) not in ("delivering", "delivered")
         ]
+
+    # --- routed messages --------------------------------------------------------
+
+    def route_pending(self) -> None:
+        """Messages other services queued with `axon route`, oldest first."""
+        files = sorted(
+            (self.settings.state_dir / "routes").glob("*.json"), key=lambda p: p.stat().st_mtime
+        )
+        for path in files:
+            try:
+                request = json.loads(path.read_text())
+                done = self.route(request["task"], path.stem, request["say"])
+            except (OSError, ValueError, KeyError, TypeError, subprocess.SubprocessError) as error:
+                log.warning("route held", key=path.stem, reason=type(error).__name__)
+                continue
+            except RevisionConflict:
+                continue  # the task changed under us; the next pass re-reads it
+            if done:
+                path.unlink(missing_ok=True)
+
+    def route(self, task: str, key: str, say: str) -> bool:
+        """True once the message needs nothing more: its conversation has it, a new
+        agent was requested for it, or its task is closed."""
+        row = self.read(task)
+        if not row or row["deleted_at"] or row["status"] in ("Completed", "Canceled"):
+            log.info("route dropped", key=key, task=task, reason="task closed or unknown")
+            return True
+        if PAUSED.search("\n".join(row.get(k) or "" for k in ("title", "notes", "body"))):
+            return False
+        # shortcut: resume lines on the task, switch to agent_sessions rows once every
+        # session registers there.
+        found = list(RESUME.finditer(row.get("agent_sessions") or ""))
+        if found:
+            kind = "codex" if found[-1]["codex"] else "claude"
+            cwd = os.path.expanduser(found[-1]["cwd"].strip("'\""))
+            command = [*self.settings.deliver_command, kind, found[-1]["id"]]
+            command += ["--cwd", cwd, "--key", key, "--say", say]
+            code = subprocess.run(command, capture_output=True, timeout=60).returncode
+            if code == 0:
+                log.info("routed", key=key, task=task, why="conversation")
+                return True
+            if code != CANNOT_RESUME:
+                log.warning("route held", key=key, task=task, reason=f"deliver exit {code}")
+                return False
+        zone = ZoneInfo(self.settings.time_zone) if self.settings.time_zone else None
+        today = self.clock().astimezone(zone).date().isoformat()
+        note = f"{today}: {say}"
+        values = {
+            "dispatch": "Requested",
+            "notes": f"{row['notes']}\n{note}" if row["notes"] else note,
+        }
+        if isinstance(row.get("due_date"), str) and row["due_date"][:10] > today:
+            values["due_date"] = today  # a message is work for now, not for the due date
+        # A crash between this patch and removing the file repeats only the note.
+        revision = {"updated_at": row["updated_at"], "hub_at": row["hub_at"]}
+        self.hub.patch(TABLE, task, values, revision)
+        log.info("routed", key=key, task=task, why="new agent")
+        return True
 
     def automatic(self, row: dict) -> bool:
         return self.settings.due_tasks_enabled and row.get("dispatch") in (None, "")
@@ -397,12 +468,7 @@ class Dispatcher:
             return False
         if row.get("status") not in ("To Do", "In Progress"):
             return False
-        # Historical/ambiguous pause prose stays held until explicitly cleared.
-        if re.search(
-            r"^\s*(?:#{1,6}\s*)?(?:\d{4}-\d{2}-\d{2}[: ]+)?(?:PAUSED\b|USER-DEFERRED\b|DEFERRED\b|ON HOLD\b|Resume only when\b)",
-            "\n".join(row.get(k) or "" for k in ("title", "notes", "body")),
-            re.IGNORECASE | re.MULTILINE,
-        ):
+        if PAUSED.search("\n".join(row.get(k) or "" for k in ("title", "notes", "body"))):
             return False
         now = now or self.clock()
         if self.automatic(row) and not self.due_ready(row, now, zone=zone):
