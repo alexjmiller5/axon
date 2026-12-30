@@ -56,6 +56,7 @@
 
       darwinModules.default = import ./nix/darwin.nix self;
       homeModules.agent-accounts = import ./nix/home.nix self;
+      homeModules.tabs = import ./nix/tabs.nix self;
 
       checks = forAllSystems (pkgs: {
         cli = pkgs.runCommand "axon-cli" { } ''

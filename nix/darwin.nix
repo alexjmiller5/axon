@@ -64,6 +64,7 @@ let
       lib.mapAttrs (_: a: lib.filterAttrs (_: v: v != null) a) cfg.agents
     );
   }
+  // lib.optionalAttrs (cfg.piCommand != null) { AXON_PI_COMMAND = builtins.toJSON cfg.piCommand; }
   // lib.optionalAttrs (cfg.minQuotaPercent != null) {
     AXON_MIN_QUOTA_PERCENT = toString cfg.minQuotaPercent;
   };
@@ -271,6 +272,13 @@ in
       type = lib.types.nullOr lib.types.str;
       default = null;
       description = "Alias used when the default's provider has none (null: codex).";
+    };
+
+    piCommand = lib.mkOption {
+      type = lib.types.nullOr (lib.types.listOf lib.types.str);
+      default = null;
+      example = [ "pi" "--provider" "example" ];
+      description = "Starts Pi for a task that requires a Pi agent; Axon adds --session, --model and the prompt (null: pi).";
     };
 
     minQuotaPercent = lib.mkOption {

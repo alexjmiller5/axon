@@ -270,6 +270,33 @@ Axon manages the tab:
   holds text, and when the wait was recorded with `--keep-open`. Codex and Pi
   tabs stay parked. The next `deliver` reopens the conversation where it was.
 
+Each `AXON_*` setting named above can also be a key of
+`$XDG_CONFIG_HOME/axon/tabs.json` (`rex_reopen_session`, `claude_command` as a
+list, `rex_review_session`, `rex_wait_session`, `close_after`); the environment
+wins. The home-manager module `homeModules.tabs` writes that file. On a Mac
+without the daemon its `standalone` option installs `axon` and runs `axon sweep`
+once a minute, the same close pass the daemon makes.
+
+### A task that requires a Pi agent
+
+When a Requested task's `agent_id` names an agent whose harness is Pi, Axon
+continues the task's own Pi session (the newest resume line in `agent_sessions`
+must be `cd DIR && pi --session FILE`) on that agent's model. It never starts
+another agent in its place and never opens a session twice.
+
+| The session is | Axon |
+|---|---|
+| closed | opens it in a new Rex tab: `AXON_PI_COMMAND` (`piCommand`, a JSON argument list, default `["pi"]`) plus `--session FILE --model MODEL -- PROMPT` |
+| open on that model | sends the prompt through its inbox |
+| open on another model | holds the task and tries again each pass |
+
+A running Pi cannot change models. To let Axon close such a tab while it is idle
+and reopen it, create the empty file `<state>/pi-restart/<task id>`. Axon then
+asks the session's inbox whether it is idle, closes the one Rex tab whose
+foreground process has the session open, and reopens it on the next pass once
+that process is gone. Busy, unknown or ambiguous: it holds. One prompt is sent
+per task and day (`<state>/pi-sent/`).
+
 ## Accounts
 
 `agent-account` runs Claude or Codex on a signed-in account with usage left.

@@ -44,6 +44,15 @@ def state():
     return Path(root) / "rex"
 
 
+def setting(name):
+    """AXON_<NAME> from the environment, else `name` in ~/.config/axon/tabs.json."""
+    value = os.environ.get(f"AXON_{name.upper()}")
+    if value is not None:
+        return value
+    config = Path(os.environ.get("XDG_CONFIG_HOME") or Path.home() / ".config")
+    return (read_record(config / "axon/tabs.json") or {}).get(name)
+
+
 def record(kind, agent, session):
     """Where one conversation's `waiting`, `closed` or `pi` record is kept."""
     key = hashlib.sha256(f"{agent}\0{session}".encode()).hexdigest()[:32]
@@ -137,9 +146,7 @@ def typed_input(vt):
 
 
 def rex_json(*args):
-    result = subprocess.run(
-        [*REX, *args], capture_output=True, text=True, timeout=3, check=True
-    )
+    result = subprocess.run([*REX, *args], capture_output=True, text=True, timeout=3, check=True)
     return json.loads(result.stdout) if result.stdout.startswith("{") else {}
 
 
@@ -272,20 +279,47 @@ def rex_pending_session(name):
     return rex_json("api", "call", "session.create", json.dumps({"label": name}))["session_id"]
 
 
-def reopen_claude(session, text, cwd, origin):
-    """Resume a closed conversation in a new Rex tab with the message as its next prompt."""
-    name = os.environ.get("AXON_REX_REOPEN_SESSION")
-    # Where Axon closed it, while that Rex session still exists.
+def open_tab(cwd, argv, origin=None):
+    """Run a command in a new Rex tab: where Axon closed it, else the configured session."""
+    name = setting("rex_reopen_session")
     if origin and any(row["session_id"] == origin for row in rex_json("ls", "--json")["sessions"]):
         where = ["-s", origin]
     else:
         where = ["-s", rex_pending_session(name)] if name else []
-    launcher = json.loads(os.environ.get("AXON_CLAUDE_COMMAND") or '["claude"]')
-    launcher[0] = shutil.which(launcher[0]) or launcher[0]
     rex_json(
         "run", *where, "-c", cwd, "--focus=false", "--keep-open", "--shell=none", "--json",
-        "--", *launcher, "--resume", session, "--", text,
+        "--", shutil.which(argv[0]) or argv[0], *argv[1:],
     )  # fmt: skip
+
+
+def reopen_claude(session, text, cwd, origin):
+    """Resume a closed conversation in a new Rex tab with the message as its next prompt."""
+    launcher = setting("claude_command") or ["claude"]
+    if isinstance(launcher, str):
+        launcher = json.loads(launcher)
+    open_tab(cwd, [*launcher, "--resume", session, "--", text], origin)
+
+
+def close_idle_pi(session, pids):
+    """Close the tab of an idle Pi session. False: busy, state unknown, or not provably one tab."""
+    inbox = read_record(record("pi", "pi", session))
+    try:
+        if not inbox or pi_request(inbox["socket"], session, idle=True) != "idle":
+            return False
+        blocks = subprocess.check_output(
+            [*REX, "block", "ls", "-A", "-q", "--short=false"], text=True, timeout=3
+        ).splitlines()
+        mine = []
+        for block in blocks:
+            fg = rex_json("block", "call", "-s", block, "-b", block, "process").get("foreground")
+            if (fg or {}).get("user_id") == os.getuid() and str(fg.get("pid")) in pids:
+                mine.append(block)
+        if len(mine) != 1:
+            return False
+        rex_json("block", "close", mine[0])
+    except REX_ERRORS:
+        return False
+    return True
 
 
 def deliver(agent, session, text, *, cwd=None, message_id=None, resume=False):
@@ -456,9 +490,9 @@ def rex_wait_lifecycle(action, identity, block, *, remote_pid=None):
             return
         if waiting:
             name = (
-                os.environ.get("AXON_REX_REVIEW_SESSION", "Verdict Review Pending")
+                setting("rex_review_session") or "Verdict Review Pending"
                 if review
-                else os.environ.get("AXON_REX_WAIT_SESSION", "Agent Wake Pending")
+                else setting("rex_wait_session") or "Agent Wake Pending"
             )
             destination = rex_pending_session(name)
             if not destination or destination == current:
@@ -499,7 +533,8 @@ def close_parked(now):
     """Close each Claude tab that has waited long enough; `deliver` reopens the conversation.
 
     shortcut: Claude only, Codex and Pi tabs stay parked; add them once their reopen is proven."""
-    limit = float(os.environ.get("AXON_CLOSE_AFTER") or 900)
+    limit = setting("close_after")
+    limit = 900 if limit in (None, "") else float(limit)
     if limit <= 0:
         return
     with locked("moves.lock") as directory:
@@ -577,7 +612,11 @@ def rex_claude_turn(action, session, block):
     with locked("store.lock"):
         write_record(
             turn_path(block),
-            {"session": session, "at": time.time(), "state": "idle" if action == "stop" else "busy"},
+            {
+                "session": session,
+                "at": time.time(),
+                "state": "idle" if action == "stop" else "busy",
+            },
         )
 
 
@@ -629,6 +668,10 @@ def register_pi():
 def main(argv):
     name, *args = argv
     parser = argparse.ArgumentParser(prog=f"axon {name}")
+    if name == "sweep":
+        parser.parse_args(args)
+        close_parked(time.time())
+        return 0
     if name == "register-pi":
         parser.parse_args(args)
         register_pi()

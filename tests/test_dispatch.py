@@ -1036,3 +1036,87 @@ def test_a_session_is_registered_even_when_its_prompt_is_still_pending(tmp_path)
     d.reconcile()
     assert fake.rows[TASK]["dispatch"] == "Requested"
     assert [s["id"] for s in fake.sessions] == ["t-1"]
+
+
+# --- a task that requires a Pi agent continues its own Pi session ----------------
+
+PI_AGENT = {"id": "a9", "name": "pi-deep", "harness": "Pi", "model": "deep/seek"}
+PI_FILE = "/sessions/one.jsonl"
+PI_LINE = f"cd /work && claude --resume old\ncd /work && pi --session {PI_FILE}"
+
+
+def pi_task(tmp_path, monkeypatch, table="", allow_restart=False, **values):
+    from axon import dispatch
+
+    fake = FakeHub()
+    fake.agents = [FABLE, PI_AGENT]
+    fake.request(TASK, agent_id="a9", agent_sessions=PI_LINE, status="In Progress", **values)
+    d, backend, _ = dispatcher(tmp_path, fake, pi_command=["nano", "pi"])
+    calls = []
+    monkeypatch.setattr(dispatch.subprocess, "check_output", lambda *a, **k: table)
+    monkeypatch.setattr(
+        dispatch.tabs, "open_tab", lambda cwd, argv: calls.append(("open", cwd, argv))
+    )
+    monkeypatch.setattr(
+        dispatch.tabs,
+        "deliver",
+        lambda *a, **k: calls.append(("send", *a, k["message_id"])) or (0, None),
+    )
+    monkeypatch.setattr(
+        dispatch.tabs,
+        "close_idle_pi",
+        lambda file, pids: calls.append(("close", file, pids)) or True,
+    )
+    if allow_restart:
+        (d.settings.state_dir / "pi-restart").mkdir(parents=True)
+        (d.settings.state_dir / "pi-restart" / TASK).touch()
+    return fake, d, backend, calls
+
+
+def test_a_closed_pi_session_reopens_on_the_required_model_once(tmp_path, monkeypatch):
+    fake, d, backend, calls = pi_task(tmp_path, monkeypatch)
+    d.reconcile()
+    ((_, cwd, argv),) = calls
+    assert cwd == "/work" and argv[:6] == [
+        "nano",
+        "pi",
+        "--session",
+        PI_FILE,
+        "--model",
+        "deep/seek",
+    ]
+    assert argv[6] == "--" and TASK in argv[7]
+    assert fake.rows[TASK]["dispatch"] == "Started" and backend.calls == []  # never another agent
+    fake.edit(TASK, dispatch="Requested")  # the hub write was lost, or it was asked again today
+    d.reconcile()
+    assert len(calls) == 1 and fake.rows[TASK]["dispatch"] == "Started"
+
+
+def test_an_open_pi_session_on_the_model_gets_the_message(tmp_path, monkeypatch):
+    table = f" 7 pi --session {PI_FILE} --model deep/seek"
+    fake, d, _, calls = pi_task(tmp_path, monkeypatch, table)
+    d.reconcile()
+    assert [c[:3] for c in calls] == [("send", "pi", PI_FILE)] and len(calls[0][-1]) == 8
+    assert fake.rows[TASK]["dispatch"] == "Started"
+
+
+def test_a_pi_session_open_on_another_model_is_held_unless_closing_it_was_allowed(
+    tmp_path, monkeypatch
+):
+    table = f" 7 pi --session {PI_FILE} --model kimi"
+    fake, d, backend, calls = pi_task(tmp_path, monkeypatch, table)
+    d.reconcile()
+    assert calls == [] and backend.calls == [] and fake.rows[TASK]["dispatch"] == "Requested"
+    fake, d, _, calls = pi_task(tmp_path / "b", monkeypatch, table, allow_restart=True)
+    d.reconcile()
+    assert calls == [("close", PI_FILE, ["7"])] and fake.rows[TASK]["dispatch"] == "Requested"
+
+
+def test_a_pi_task_waits_for_its_due_date_and_fails_without_a_pi_session(tmp_path, monkeypatch):
+    fake, d, _, calls = pi_task(tmp_path, monkeypatch, due_date="2999-01-01")
+    d.reconcile()
+    assert calls == [] and fake.rows[TASK]["dispatch"] == "Requested"
+    fake, d, backend, calls = pi_task(tmp_path / "b", monkeypatch)
+    fake.edit(TASK, agent_sessions="cd /work && claude --resume old")
+    d.reconcile()
+    assert calls == [] and backend.calls == [] and fake.rows[TASK]["dispatch"] == "Failed"

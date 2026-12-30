@@ -6,6 +6,7 @@ that moves it to Failed with the reason appended to notes. Rows are the truth:
 every decision re-reads the row, so redelivered events and restarts are safe.
 """
 
+import hashlib
 import json
 import os
 import re
@@ -19,7 +20,7 @@ from zoneinfo import ZoneInfo
 import httpx
 import structlog
 
-from . import accounts, tabs
+from . import accounts, pi, tabs
 from .accounts import parse_quota  # noqa: F401 - re-exported for callers
 from .config import AgentSpec, Settings
 from .errors import BackendError
@@ -131,6 +132,7 @@ class Dispatcher:
         self.location_retry_at = None
         # shortcut: in memory, so a daemon restart restarts the wait clock.
         self.quota_held: dict[str, tuple[datetime, str]] = {}
+        self.pi_opened: dict[str, float] = {}
 
     # --- entry points ---------------------------------------------------------
 
@@ -367,6 +369,8 @@ class Dispatcher:
         if row["deleted_at"] or not self.intent(row):
             return
         task = row["id"]
+        if model := self.pi_model(row.get("agent_id")):
+            return self.continue_pi(row, model)
         automatic = self.automatic(row)
         receipt = self.handoffs.record(task)
         if receipt and receipt["phase"] == "delivered":
@@ -599,6 +603,71 @@ class Dispatcher:
             for row in rows
             if not row.get("deleted_at") and (row.get("harness") or "").lower() in KINDS
         }
+
+    def pi_model(self, agent_id) -> str | None:
+        """The model, when the task requires an agent that runs in Pi."""
+        if not agent_id:
+            return None
+        try:
+            rows = self.hub.rows("agents", AGENT_COLUMNS, {"id": agent_id})
+        except HubError:
+            return None  # the usual path then holds the task: its required agent is unreadable
+        pi_rows = [
+            r for r in rows if not r.get("deleted_at") and (r.get("harness") or "").lower() == "pi"
+        ]
+        return pi_rows[0]["model"] if pi_rows else None
+
+    def continue_pi(self, row: dict, model: str) -> None:
+        """A task that requires a Pi agent continues in its own Pi session on that model.
+
+        Never a new agent and never a second copy of the session: anything unclear waits a pass."""
+        task = row["id"]
+        if row.get("dispatch") != "Requested":
+            return
+        if row["lane"] == "Me":
+            return self.fail(task, "lane is Me: only the user takes this task")
+        if row["status"] in ("Completed", "Canceled"):
+            return self.fail(task, f"task is {row['status']}")
+        if not self.eligible(row):
+            return
+        # One send per task and day, also across restarts and a failed hub write.
+        stamp = f"{task} {self.clock().date()}"
+        sent = self.settings.state_dir / "pi-sent" / task
+        if sent.exists() and sent.read_text() == stamp:
+            return self.mark(task, {"dispatch": "Started"})
+        restart = (
+            self.settings.state_dir / "pi-restart" / task
+        )  # the user allowed closing its idle tab
+        text = self.prompt().replace("{task_id}", task).replace("{title}", row["title"] or "")
+        try:
+            outcome = pi.continue_session(
+                row["agent_sessions"],
+                model,
+                self.settings.pi_command,
+                text,
+                launch=tabs.open_tab,
+                send=lambda file, say: tabs.deliver(
+                    "pi", file, say, message_id=hashlib.sha256(stamp.encode()).hexdigest()[:8]
+                )[0],
+                restart=lambda file, pids: restart.exists() and tabs.close_idle_pi(file, pids),
+                table=subprocess.check_output(
+                    ["/bin/ps", "-ww", "-U", str(os.getuid()), "-o", "pid=,args="],
+                    text=True, errors="replace", timeout=5,
+                ),
+                receipt=self.pi_opened,
+                now=self.clock().timestamp(),
+            )  # fmt: skip
+        except tabs.REX_ERRORS as error:
+            outcome = f"held: could not open the tab ({type(error).__name__})"
+        log.info("pi continuation", task=task, outcome=outcome)
+        if outcome in ("started", "delivered"):
+            sent.parent.mkdir(parents=True, exist_ok=True)
+            sent.write_text(stamp)
+            return self.mark(task, {"dispatch": "Started"})
+        if outcome == "none":
+            return self.fail(
+                task, "its required Pi agent has no Pi session on this task to continue"
+            )
 
     def choose(
         self, title: str, *, prefer_codex=False, required=None

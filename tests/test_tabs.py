@@ -36,7 +36,13 @@ def home(tmp_path, monkeypatch):
     monkeypatch.setenv("HOME", str(tmp_path))
     monkeypatch.setenv("PATH", f"{bin_dir}:/usr/bin:/bin")
     monkeypatch.setenv("AXON_STATE_DIR", str(tmp_path / "state"))
-    for name in ("REX_BLOCK", "CODEX_HOME", "XDG_STATE_HOME", "AXON_CLOSE_AFTER"):
+    for name in (
+        "REX_BLOCK",
+        "CODEX_HOME",
+        "XDG_STATE_HOME",
+        "XDG_CONFIG_HOME",
+        "AXON_CLOSE_AFTER",
+    ):
         monkeypatch.delenv(name, raising=False)
     return tmp_path
 
@@ -305,7 +311,11 @@ def test_remote_codex_without_inherited_block(rex, monkeypatch):
 
 def test_remote_ambiguous_or_replaced_client_stays_put(rex, monkeypatch):
     command = f"/bin/codex --remote unix:///x.sock resume {rex.identity[1]}\n"
-    for rows in ["124 " + command, "123 " + command + "124 " + command, "123 " + command[:-1] + "0\n"]:
+    for rows in [
+        "124 " + command,
+        "123 " + command + "124 " + command,
+        "123 " + command[:-1] + "0\n",
+    ]:
         remote(monkeypatch, rex, rows)
         rex.change("cmd")
         assert rex.moves == []
@@ -469,7 +479,7 @@ class Claude:
         monkeypatch.setenv("AXON_CLAUDE_COMMAND", '["router", "run", "claude"]')
         self.rex()
 
-    def rex(self, run="echo '{\"block_ids\": [\"b\"]}'", name=None, vt=None):
+    def rex(self, run='echo \'{"block_ids": ["b"]}\'', name=None, vt=None):
         """`name` is the pane's foreground program; None means the pane is gone."""
         (self.bin / "screen.vt").write_text(screen() if vt is None else vt)
         process = (
@@ -521,7 +531,17 @@ def test_closed_conversation_reopens_with_the_message(claude, home):
     assert args[args.index("-c") + 1] == str(home)
     tail = args[args.index("--shell=none") :]
     router = str(home / "bin" / "router")
-    assert tail[1:] == ["--json", "--", router, "run", "claude", "--resume", SESSION, "--", "new mail"]
+    assert tail[1:] == [
+        "--json",
+        "--",
+        router,
+        "run",
+        "claude",
+        "--resume",
+        SESSION,
+        "--",
+        "new mail",
+    ]
 
 
 def test_a_running_conversation_is_never_opened_twice(claude, monkeypatch):
@@ -640,7 +660,11 @@ def test_never_types_into_another_session_or_program(claude, case):
 def test_a_failed_keystroke_is_uncertain_and_never_reopens(claude):
     claude.turn()
     claude.rex(name="claude")
-    body = (claude.bin / "rex").read_text().replace('*) echo "$*"', '*send*) exit 1 ;;\n  *) echo "$*"')
+    body = (
+        (claude.bin / "rex")
+        .read_text()
+        .replace('*) echo "$*"', '*send*) exit 1 ;;\n  *) echo "$*"')
+    )
     tool(claude.bin, "rex", body)
     assert claude.send() == (1, "Delivery outcome: undeliverable")
     assert claude.runs() == []
@@ -763,12 +787,19 @@ def test_claude_turns_are_recorded_for_the_pane(monkeypatch):
     monkeypatch.setattr(tabs, "nested_claude", lambda: False)
     monkeypatch.setattr(tabs, "rex_wait_lifecycle", lambda *a, **k: None)
     for action, event, state in (("stop", "Stop", "idle"), ("start", "UserPromptSubmit", "busy")):
-        assert hook(monkeypatch, "claude", action, {"hook_event_name": event, "session_id": "s"}) == 0
+        assert (
+            hook(monkeypatch, "claude", action, {"hook_event_name": event, "session_id": "s"}) == 0
+        )
         turn = tabs.read_record(tabs.turn_path(BLOCK))
         assert (turn["session"], turn["state"]) == ("s", state)
     tabs.turn_path(BLOCK).unlink()
     # a subagent's stop, or another event, is not the conversation's turn
-    hook(monkeypatch, "claude", "stop", {"hook_event_name": "Stop", "session_id": "s", "agent_id": "a"})
+    hook(
+        monkeypatch,
+        "claude",
+        "stop",
+        {"hook_event_name": "Stop", "session_id": "s", "agent_id": "a"},
+    )
     hook(monkeypatch, "claude", "stop", {"hook_event_name": "UserPromptSubmit", "session_id": "s"})
     assert not tabs.turn_path(BLOCK).exists()
 
@@ -808,3 +839,60 @@ def test_tab_commands_start_without_the_daemon_modules(home):
         75,
         "Waiting for this Pi session to register an inbox",
     )
+
+
+# --- settings file, closing an idle Pi tab, the sweep ----------------------------
+
+
+def test_settings_come_from_the_environment_then_the_config_file(home, monkeypatch):
+    assert tabs.setting("close_after") is None
+    (home / ".config/axon").mkdir(parents=True)
+    (home / ".config/axon/tabs.json").write_text('{"close_after": 0, "claude_command": ["a", "b"]}')
+    assert (tabs.setting("close_after"), tabs.setting("claude_command")) == (0, ["a", "b"])
+    monkeypatch.setenv("AXON_CLOSE_AFTER", "5")
+    assert tabs.setting("close_after") == "5"
+
+
+def pi_tab(monkeypatch, replies, foregrounds):
+    closed = []
+
+    def rex_json(*args):
+        if args[:2] == ("block", "close"):
+            closed.append(args[2])
+            return {}
+        return {"foreground": foregrounds[args[3]]}
+
+    monkeypatch.setattr(tabs, "rex_json", rex_json)
+    monkeypatch.setattr(
+        tabs.subprocess, "check_output", lambda *a, **k: "".join(f"{b}\n" for b in foregrounds)
+    )
+
+    def check(path):
+        tabs.write_record(tabs.record("pi", "pi", PI), {"session": PI, "socket": path})
+        return tabs.close_idle_pi(PI, ["41", "42"])
+
+    requests, result = pi_inbox(replies, check)
+    return requests, result, closed
+
+
+def test_only_an_idle_pi_tab_that_is_provably_the_one_is_closed(monkeypatch):
+    me = os.getuid()
+    one = {"b1": {"pid": 42, "user_id": me}, "b2": {"pid": 7, "user_id": me}}
+    assert pi_tab(monkeypatch, [b"idle\n"], one) == ([{"session": PI, "idle": True}], True, ["b1"])
+    # busy, an older extension ("ready"), two candidate tabs, another user's process, no inbox
+    assert pi_tab(monkeypatch, [b"busy\n"], one)[1:] == (False, [])
+    assert pi_tab(monkeypatch, [b"ready\n"], one)[1:] == (False, [])
+    two = {"b1": {"pid": 42, "user_id": me}, "b2": {"pid": 41, "user_id": me}}
+    assert pi_tab(monkeypatch, [b"idle\n"], two)[1:] == (False, [])
+    assert pi_tab(monkeypatch, [b"idle\n"], {"b1": {"pid": 42, "user_id": me + 1}})[1:] == (
+        False,
+        [],
+    )
+    tabs.record("pi", "pi", PI).unlink()
+    assert tabs.close_idle_pi(PI, ["42"]) is False
+
+
+def test_sweep_runs_the_close_pass_once(monkeypatch):
+    seen = []
+    monkeypatch.setattr(tabs, "close_parked", seen.append)
+    assert cli(["sweep"]) == 0 and len(seen) == 1

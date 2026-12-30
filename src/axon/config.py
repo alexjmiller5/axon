@@ -86,6 +86,8 @@ class Settings(BaseSettings):
     default_agent: str | None = None  # No alias: use Claude’s configured model.
     fallback_agent: str = "codex"  # used when the default's provider has none
     quota_axi: str = "quota-axi"
+    # Starts Pi for a task that requires a Pi agent; Axon adds --session, --model and the prompt.
+    pi_command: list[str] = Field(default_factory=lambda: ["pi"])
     min_quota_percent: float = Field(default=1, ge=0, le=100)
 
     @field_validator("location_stream")
