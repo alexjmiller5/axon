@@ -136,9 +136,7 @@ def observe(source: Disk | Schedule | Command, now: datetime) -> Reading:
         raise ValueError("trigger command failed or returned an invalid reading") from None
 
 
-POLICY_CONFIG = json.loads(
-    files("agent_dispatch").joinpath("task_creation_policy.json").read_text()
-)
+POLICY_CONFIG = json.loads(files("axon").joinpath("task_creation_policy.json").read_text())
 POLICY_REF = {
     "id": "agent-dispatch-tasks-v1",
     "revision": hashlib.sha256(
@@ -319,7 +317,7 @@ class Runner:
 
 
 def trigger_cli(args: list[str]) -> int:
-    parser = argparse.ArgumentParser(prog="agent-dispatch trigger")
+    parser = argparse.ArgumentParser(prog="axon trigger")
     parser.add_argument("operation", choices=["preview", "status", "run", "remember"])
     parser.add_argument("name")
     parser.add_argument("--task", type=UUID)

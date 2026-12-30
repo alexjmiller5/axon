@@ -6,8 +6,8 @@ from datetime import UTC, datetime, timedelta
 
 import httpx
 
-from agent_dispatch.errors import BackendError
-from agent_dispatch.triggers import POLICY_REF
+from axon.errors import BackendError
+from axon.triggers import POLICY_REF
 
 SUB = "1d6f0a52-8c1e-4b0e-9a57-3e2f4c6b7d80"
 URL = "https://hub.example"
@@ -24,6 +24,9 @@ def stamp() -> str:
 class FakeHub:
     def __init__(self, rows=()):
         self.rows = {r["id"]: self.row(**r) for r in rows}
+        self.agents: list[dict] = []  # live rows of the agents table
+        self.agents_status = 200  # 403: this credential cannot read agents
+        self.sessions: list[dict] = []  # rows inserted into agent_sessions
         self.batches: list[dict] = []
         self.acks: list[str] = []
         self.patches: list[dict] = []
@@ -106,6 +109,14 @@ class FakeHub:
             return self.insert(json.loads(request.content))
         if path == "/v1/rows/patch":
             return self.patch(json.loads(request.content))
+        if path == "/v1/rows/insert":
+            body = json.loads(request.content)
+            assert body["table"] == "agent_sessions" and all(
+                "updated_at" in r for r in body["rows"]
+            )
+            self.sessions += body["rows"]
+            ids = [r["id"] for r in body["rows"]]
+            return httpx.Response(200, json={"inserted": ids, "existing": [], "rejected": []})
         return httpx.Response(404)
 
     def insert(self, body):
@@ -132,8 +143,11 @@ class FakeHub:
         return httpx.Response(200, json=common)
 
     def pull(self, body):
-        assert body["table"] == "tasks" and 1 <= body["limit"] <= 200
-        rows = sorted(self.rows.values(), key=lambda r: r["id"])
+        assert body["table"] in ("tasks", "agents") and 1 <= body["limit"] <= 200
+        if body["table"] == "agents" and self.agents_status != 200:
+            return httpx.Response(self.agents_status, json={"error": "x"})
+        source = self.agents if body["table"] == "agents" else self.rows.values()
+        rows = sorted(source, key=lambda r: r["id"])
         rows = [r for r in rows if all(r.get(k) == v for k, v in body.get("where", {}).items())]
         rows = [r for r in rows if r["id"] > body.get("after", "")][: body["limit"]]
         out = [{c: r.get(c) for c in body["columns"]} for r in rows]

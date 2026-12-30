@@ -4,7 +4,7 @@ import pytest
 from pathlib import Path
 from dataclasses import replace
 from datetime import datetime, UTC
-from agent_dispatch import dispatch as consumer
+from axon import dispatch as consumer
 from test_dispatch import dispatcher
 from fakes import FakeHub
 

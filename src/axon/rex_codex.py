@@ -22,7 +22,7 @@ class ProtocolError(Exception):
 
 def submit(rpc, receipts: Handoffs, request: str, thread: str, prompt: str | None = None) -> dict:
     receipt_key = f"rex-codex:{request}"
-    client_id = str(uuid5(NAMESPACE_URL, f"agent-dispatch:rex-codex:{thread}:{request}"))
+    client_id = str(uuid5(NAMESPACE_URL, f"axon:rex-codex:{thread}:{request}"))
     with receipts.lock(receipt_key) as acquired:
         if not acquired:
             return {"status": "held"}
@@ -102,7 +102,7 @@ def codex_rpc(socket: Path):
         rpc(
             "initialize",
             {
-                "clientInfo": {"name": "agent-dispatch", "version": "0.1.0"},
+                "clientInfo": {"name": "axon", "version": "0.1.0"},
                 "capabilities": {"experimentalApi": True},
             },
         )

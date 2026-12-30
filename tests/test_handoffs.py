@@ -6,8 +6,8 @@ import stat
 
 import pytest
 
-from agent_dispatch import handoffs
-from agent_dispatch.handoffs import Handoffs
+from axon import handoffs
+from axon.handoffs import Handoffs
 from fakes import FakeHub, FakeBackend
 from test_dispatch import TASK, dispatcher
 

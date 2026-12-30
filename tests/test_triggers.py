@@ -5,8 +5,8 @@ from datetime import UTC, datetime
 import httpx
 import pytest
 
-from agent_dispatch.hub import Hub, HubError
-from agent_dispatch.triggers import Runner, Trigger
+from axon.hub import Hub, HubError
+from axon.triggers import Runner, Trigger
 from fakes import TOKEN, FakeHub
 
 
@@ -37,7 +37,7 @@ def test_disk_restart_hysteresis_and_prior_task_completion(rig, monkeypatch):
         "rearm_bytes": 3_000_000_000,
     }
     free = 1_999_999_999
-    monkeypatch.setattr("agent_dispatch.triggers.free_bytes", lambda path: free)
+    monkeypatch.setattr("axon.triggers.free_bytes", lambda path: free)
     runner = make(source)
     assert runner.preview(NOW)["state"] == "matched"
     assert runner.status() == {}
@@ -64,7 +64,7 @@ def test_disk_restart_hysteresis_and_prior_task_completion(rig, monkeypatch):
 def test_lost_insert_reply_retries_same_task_after_restart(rig, monkeypatch):
     tasks, make = rig
     source = {"type": "disk", "path": "/", "below_bytes": 2, "rearm_bytes": 3}
-    monkeypatch.setattr("agent_dispatch.triggers.free_bytes", lambda path: 1)
+    monkeypatch.setattr("axon.triggers.free_bytes", lambda path: 1)
     tasks.lost_insert_reply = True
     with pytest.raises(HubError):
         make(source).tick(NOW)
@@ -121,7 +121,7 @@ def test_command_event_replay_failure_and_recovery(rig, tmp_path):
 
 
 def test_cli_preview_is_local_and_does_not_create_state(monkeypatch, tmp_path, capsys):
-    from agent_dispatch.main import cli
+    from axon.main import cli
 
     rules = tmp_path / "rules.json"
     rules.write_text(
@@ -135,11 +135,11 @@ def test_cli_preview_is_local_and_does_not_create_state(monkeypatch, tmp_path, c
         )
     )
     state = tmp_path / "state"
-    monkeypatch.setenv("AGENT_DISPATCH_TRIGGER_FILE", str(rules))
-    monkeypatch.setenv("AGENT_DISPATCH_STATE_DIR", str(state))
-    monkeypatch.setenv("AGENT_DISPATCH_HUB_URL", "https://hub.example")
-    monkeypatch.setenv("AGENT_DISPATCH_SUBSCRIPTION_ID", "fake")
-    monkeypatch.setattr("agent_dispatch.triggers.free_bytes", lambda path: 5)
+    monkeypatch.setenv("AXON_TRIGGER_FILE", str(rules))
+    monkeypatch.setenv("AXON_STATE_DIR", str(state))
+    monkeypatch.setenv("AXON_HUB_URL", "https://hub.example")
+    monkeypatch.setenv("AXON_SUBSCRIPTION_ID", "fake")
+    monkeypatch.setattr("axon.triggers.free_bytes", lambda path: 5)
     assert cli(["trigger", "preview", "space"]) == 0
     assert json.loads(capsys.readouterr().out) == {"state": "matched", "free_bytes": 5}
     assert not state.exists()
@@ -184,7 +184,7 @@ def test_scheduled_task_reaches_normal_dispatcher_exactly_once(tmp_path):
 def test_check_can_be_updated_without_rearming_a_live_incident(rig, monkeypatch):
     tasks, make = rig
     source = {"type": "disk", "path": "/", "below_bytes": 2, "rearm_bytes": 3}
-    monkeypatch.setattr("agent_dispatch.triggers.free_bytes", lambda path: 1)
+    monkeypatch.setattr("axon.triggers.free_bytes", lambda path: 1)
     first = make(source).tick(NOW)["task"]
     source["below_bytes"] = 3
     source["rearm_bytes"] = 4
@@ -204,7 +204,7 @@ def test_disk_steps_restart_coalesce_and_reset(rig, monkeypatch):
     source = dict(type="disk", path="/", below_bytes=50, rearm_bytes=60, step_bytes=10)
 
     def tick(free):
-        monkeypatch.setattr("agent_dispatch.triggers.free_bytes", lambda path: free)
+        monkeypatch.setattr("axon.triggers.free_bytes", lambda path: free)
         return make(source).tick(NOW)["task"]
 
     assert tick(51) is None
@@ -233,7 +233,7 @@ def test_disk_five_steps(rig, monkeypatch):
     tasks, make = rig
     source = dict(type="disk", path="/", below_bytes=5, rearm_bytes=6, step_bytes=1)
     for free in (5, 4, 3, 2, 1):
-        monkeypatch.setattr("agent_dispatch.triggers.free_bytes", lambda path: free)
+        monkeypatch.setattr("axon.triggers.free_bytes", lambda path: free)
         task = make(source).tick(NOW)["task"]
         tasks.edit(task, status="Completed")
         assert make(source).tick(NOW)["task"] == task
@@ -241,7 +241,7 @@ def test_disk_five_steps(rig, monkeypatch):
 
 
 def test_remember_cleanup_worker_without_firing(rig, tmp_path, monkeypatch):
-    from agent_dispatch.main import cli
+    from axon.main import cli
 
     tasks, make = rig
     source = dict(type="disk", path="/", below_bytes=5, rearm_bytes=6, step_bytes=1)
@@ -249,10 +249,10 @@ def test_remember_cleanup_worker_without_firing(rig, tmp_path, monkeypatch):
     runner.tick(NOW)
     rules = tmp_path / "rules.json"
     rules.write_text(json.dumps({"rule": {"source": source, "task_template": "template"}}))
-    monkeypatch.setenv("AGENT_DISPATCH_TRIGGER_FILE", str(rules))
-    monkeypatch.setenv("AGENT_DISPATCH_STATE_DIR", str(tmp_path))
-    monkeypatch.setenv("AGENT_DISPATCH_HUB_URL", "https://hub.example")
-    monkeypatch.setenv("AGENT_DISPATCH_SUBSCRIPTION_ID", "fake")
+    monkeypatch.setenv("AXON_TRIGGER_FILE", str(rules))
+    monkeypatch.setenv("AXON_STATE_DIR", str(tmp_path))
+    monkeypatch.setenv("AXON_HUB_URL", "https://hub.example")
+    monkeypatch.setenv("AXON_SUBSCRIPTION_ID", "fake")
     for _ in range(2):
         assert cli(["trigger", "remember", "rule", "--task", "1" * 32]) == 0
     assert runner.status()["workers"] == ["1" * 32]

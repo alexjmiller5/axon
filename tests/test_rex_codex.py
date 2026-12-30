@@ -2,8 +2,8 @@ from unittest.mock import Mock
 
 import pytest
 
-from agent_dispatch.handoffs import Handoffs
-from agent_dispatch.rex_codex import submit
+from axon.handoffs import Handoffs
+from axon.rex_codex import submit
 
 THREAD = "00000000-0000-4000-8000-000000000011"
 OTHER = "00000000-0000-4000-8000-000000000022"

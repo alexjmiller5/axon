@@ -7,11 +7,11 @@ from unittest.mock import Mock, patch
 
 import httpx
 
-from agent_dispatch.config import AgentSpec, Settings
-from agent_dispatch.dispatch import Dispatcher, agent_name
-from agent_dispatch.hub import Hub
-from agent_dispatch.errors import BackendError
-from agent_dispatch.rex_runtime import RexCodex
+from axon.config import AgentSpec, Settings
+from axon.dispatch import Dispatcher, agent_name
+from axon.hub import Hub
+from axon.errors import BackendError
+from axon.rex_runtime import RexCodex
 from fakes import SUB, TOKEN, URL, FakeHub
 
 TASK = "11111111111111111111111111111111"
@@ -59,9 +59,7 @@ class Native:
 @pytest.fixture(autouse=True)
 def installed_agents(monkeypatch):
     # Hermetic: the agents and the account router need not be installed on the runner.
-    monkeypatch.setattr(
-        "agent_dispatch.rex_runtime.shutil.which", lambda name: f"/fixture/bin/{name}"
-    )
+    monkeypatch.setattr("axon.rex_runtime.shutil.which", lambda name: f"/fixture/bin/{name}")
 
 
 def setup(tmp_path):
@@ -209,7 +207,7 @@ def test_unknown_worker_creation_remains_held_across_retries(tmp_path):
 
 def test_unsupported_agent_does_not_create_worker(tmp_path):
     fake, native, runtime, dispatcher = setup(tmp_path)
-    dispatcher.choose = lambda _: (AgentSpec(kind="claude"), "fixture")
+    dispatcher.choose = lambda _, **k: (AgentSpec(kind="claude"), "fixture")
     dispatcher.handle(fake.rows[TASK])
     assert fake.rows[TASK]["dispatch"] == "Requested"
     assert native.started == 0 and native.queue == []
@@ -279,7 +277,7 @@ def test_claude_dispatch_uses_one_native_bootstrap_and_waits_for_native_receipt(
     runtime.claude_enabled = True
     runtime.prompt_file = tmp_path / "prompt.md"
     runtime.prompt_file.write_text("Work {task_id}.")
-    dispatcher.choose = lambda _: (AgentSpec(kind="claude"), "fixture")
+    dispatcher.choose = lambda _, **k: (AgentSpec(kind="claude"), "fixture")
 
     with patch.object(runtime, "claude_authenticated", return_value=True):
         dispatcher.handle(fake.rows[TASK])
@@ -379,7 +377,7 @@ def test_codex_dispatch_points_at_the_prompt_file_with_the_title_first(tmp_path)
     dispatcher.handle(fake.rows[TASK])
     prompt = native.queue[0]["input"][0]["text"]
     # Same short bootstrap Claude gets: title on its own line, row id, template path.
-    assert prompt.startswith("Agent Dispatch sent you one task:\n\nCodex test\n\n")
+    assert prompt.startswith("Axon sent you one task:\n\nCodex test\n\n")
     assert TASK in prompt and str(runtime.prompt_file) in prompt
     assert "Work " not in prompt
     assert BLOCK in prompt
@@ -511,7 +509,7 @@ def test_claude_sign_in_lapse_after_receipt_relaunches_once(tmp_path):
     fake, native, runtime, dispatcher = setup(tmp_path)
     runtime.claude_home = tmp_path / "claude"
     runtime.claude_enabled = True
-    dispatcher.choose = lambda _: (AgentSpec(kind="claude"), "fixture")
+    dispatcher.choose = lambda _, **k: (AgentSpec(kind="claude"), "fixture")
 
     # Signed in for the pre-check, signed out by the time the prompt runs.
     def lapsed(_):
@@ -576,7 +574,7 @@ def opened(runtime):
 def test_disk_followup_goes_to_the_open_claude_tab(tmp_path):
     fake, native, runtime, dispatcher, second = claude_disk_rig(tmp_path)
     dispatcher.prune_receipts()  # a completed cleanup must stay findable
-    with patch("agent_dispatch.rex_runtime.subprocess.run") as run:
+    with patch("axon.rex_runtime.subprocess.run") as run:
         dispatcher.handle(fake.rows[second])
         dispatcher.handle(fake.rows[second])
     (call,) = run.call_args_list
@@ -601,7 +599,7 @@ def test_refused_claude_followup_is_sent_again(tmp_path):
     fake, _, runtime, dispatcher, second = claude_disk_rig(tmp_path)
     runtime_identity = runtime.identity
     refused = subprocess.CalledProcessError(1, "agent-wake")
-    with patch("agent_dispatch.rex_runtime.subprocess.run", side_effect=[refused, None]) as run:
+    with patch("axon.rex_runtime.subprocess.run", side_effect=[refused, None]) as run:
         dispatcher.handle(fake.rows[second])
         runtime.identity = lambda: ("restarted", *runtime_identity()[1:])
         dispatcher.handle(fake.rows[second])
@@ -614,6 +612,6 @@ def test_closed_or_unusable_claude_tab_gets_a_new_worker(tmp_path):
     for case, options in cases.items():
         (tmp_path / case).mkdir()
         fake, native, runtime, dispatcher, second = claude_disk_rig(tmp_path / case, **options)
-        with patch("agent_dispatch.rex_runtime.subprocess.run") as run:
+        with patch("axon.rex_runtime.subprocess.run") as run:
             dispatcher.handle(fake.rows[second])
         assert native.started == 1 and not run.called, case

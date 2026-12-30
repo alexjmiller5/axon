@@ -6,9 +6,9 @@ from zoneinfo import ZoneInfo
 import pytest
 from pydantic import ValidationError
 
-from agent_dispatch.dispatch import Dispatcher
-from agent_dispatch.errors import BackendError
-from agent_dispatch.hub import HubError
+from axon.dispatch import Dispatcher
+from axon.errors import BackendError
+from axon.hub import HubError
 from fakes import FakeBackend, FakeHub
 from test_dispatch import TASK, Quota, hub_for, settings
 
@@ -209,7 +209,7 @@ def test_deleted_delivered_task_remains_untouched(tmp_path):
 
 def test_location_to_agent_end_to_end_uses_event_time_and_own_credential(tmp_path):
     import httpx
-    from agent_dispatch.hub import Hub
+    from axon.hub import Hub
     from fakes import URL, TOKEN
     from test_schedule import fix, page
 
@@ -248,7 +248,7 @@ def test_open_blocker_holds_then_closed_blocker_allows_dispatch(tmp_path):
 
 
 def test_due_preview_cli_never_enters_dispatch_lifecycle(tmp_path, monkeypatch, capsys):
-    import agent_dispatch.main as main
+    import axon.main as main
 
     d, f, h, _, _ = setup(tmp_path)
     monkeypatch.setattr(main, "Settings", lambda **kw: d.settings)
@@ -336,7 +336,7 @@ def test_preview_refuses_missing_location_even_without_candidate_tasks(tmp_path)
 
 
 def test_preview_cli_returns_nonzero_and_separates_diagnostics(tmp_path, monkeypatch, capsys):
-    import agent_dispatch.main as main
+    import axon.main as main
 
     d, f, h, _, c = setup(tmp_path)
     c.error = HubError("denied", credential=True)

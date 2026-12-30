@@ -1,11 +1,11 @@
-"""agent-dispatch: an outbound long-polling consumer, run by launchd.
+"""axon: an outbound long-polling consumer, run by launchd.
 
-agent-dispatch watch    reconcile, then long-poll the subscription forever
-agent-dispatch once     one reconciliation pass over Requested tasks, no polling
-agent-dispatch due-preview  list eligible automatic tasks without launching or patching
-agent-dispatch retry-failed [--apply]  preview or requeue failed handoffs that never sent a prompt
-agent-dispatch prompt   print the prompt template in effect (copy it to edit)
-agent-dispatch trigger {preview,status,run} NAME   inspect or evaluate a persistent rule
+axon watch    reconcile, then long-poll the subscription forever
+axon once     one reconciliation pass over Requested tasks, no polling
+axon due-preview  list eligible automatic tasks without launching or patching
+axon retry-failed [--apply]  preview or requeue failed handoffs that never sent a prompt
+axon prompt   print the prompt template in effect (copy it to edit)
+axon trigger {preview,status,run} NAME   inspect or evaluate a persistent rule
 """
 
 import json
@@ -82,7 +82,7 @@ def _cli(argv: list[str] | None = None) -> int:
         print(__doc__.strip(), file=sys.stderr)
         return 0 if command in ("-h", "--help") else 2
     if command == "retry-failed" and args[1:] not in ([], ["--apply"]):
-        print("Usage: agent-dispatch retry-failed [--apply]", file=sys.stderr)
+        print("Usage: axon retry-failed [--apply]", file=sys.stderr)
         return 0 if args[1:] in (["-h"], ["--help"]) else 2
     structlog.configure(
         logger_factory=structlog.PrintLoggerFactory(file=sys.stderr),

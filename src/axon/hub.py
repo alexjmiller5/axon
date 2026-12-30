@@ -6,7 +6,7 @@ from collections.abc import Callable
 import httpx
 from soma.creation import validate_creation_receipt
 
-USER_AGENT = "agent-dispatch/0.1"
+USER_AGENT = "axon/0.1"
 
 
 class HubError(Exception):
@@ -112,6 +112,11 @@ class Hub:
             "/v1/rows/patch",
             {"table": table, "id": row_id, "values": values, "expected_revision": revision},
         )
+
+    def insert(self, table: str, rows: list[dict]) -> None:
+        """Create rows; an id that already exists keeps its stored values."""
+        columns = sorted({key for row in rows for key in row})
+        self._json("/v1/rows/insert", {"table": table, "columns": columns, "rows": rows})
 
     def create_task(self, intent: dict) -> None:
         path = "/v1/rows/create"

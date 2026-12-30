@@ -1,5 +1,5 @@
 {
-  description = "Agent Dispatch: opens an agent session in a Rex tab for each Soma task marked dispatch Requested (always-on Mac, outbound long poll)";
+  description = "Axon: opens an agent session in a Rex tab for each Soma task marked dispatch Requested (always-on Mac, outbound long poll)";
 
   inputs = {
     nixpkgs.url = "github:NixOS/nixpkgs/nixpkgs-unstable";
@@ -50,16 +50,16 @@
       # bundled: they must be the user's own installs (the running Rex server's
       # client, the agents' quota), found on the daemon's PATH.
       packages = forAllSystems (pkgs: rec {
-        agent-dispatch = (mkPythonSet pkgs).mkVirtualEnv "agent-dispatch-env" workspace.deps.default;
-        default = agent-dispatch;
+        axon = (mkPythonSet pkgs).mkVirtualEnv "axon-env" workspace.deps.default;
+        default = axon;
       });
 
       darwinModules.default = import ./nix/darwin.nix self;
       homeModules.agent-accounts = import ./nix/home.nix self;
 
       checks = forAllSystems (pkgs: {
-        cli = pkgs.runCommand "agent-dispatch-cli" { } ''
-          ${self.packages.${pkgs.stdenv.hostPlatform.system}.default}/bin/agent-dispatch --help
+        cli = pkgs.runCommand "axon-cli" { } ''
+          ${self.packages.${pkgs.stdenv.hostPlatform.system}.default}/bin/axon --help
           touch $out
         '';
       });

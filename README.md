@@ -1,4 +1,4 @@
-# Agent Dispatch
+# Axon
 
 Sends a task straight to an AI coding agent. Mark a Soma `tasks` row with
 `dispatch = Requested` (Synapse does it for a capture whose `$` context is
@@ -11,7 +11,7 @@ subscription (`durable-pull-v1`) over `tasks.dispatch`.
 
 ## Experimental Codex delivery for Rex
 
-`agent-dispatch-rex-codex` targets an existing Codex thread on an explicitly
+`axon-rex-codex` targets an existing Codex thread on an explicitly
 selected local app-server Unix socket. Use a dedicated app-server and attach
 the Rex Codex TUI to that same server (`codex --remote unix://<socket> resume
 <uuid>`). The thread must already be loaded. Use a private state directory and
@@ -19,9 +19,9 @@ a unique request ID for each intended delivery. Supply the prompt on stdin
 with `--submit`. Calling without `--submit` only checks the outcome.
 
 ```sh
-agent-dispatch-rex-codex --socket "$CODEX_SOCKET" --thread "$THREAD_UUID" \
+axon-rex-codex --socket "$CODEX_SOCKET" --thread "$THREAD_UUID" \
   --request "$REQUEST_ID" --state-dir "$RECEIPT_DIR" --submit < prompt.txt
-agent-dispatch-rex-codex --socket "$CODEX_SOCKET" --thread "$THREAD_UUID" \
+axon-rex-codex --socket "$CODEX_SOCKET" --thread "$THREAD_UUID" \
   --request "$REQUEST_ID" --state-dir "$RECEIPT_DIR"
 ```
 
@@ -46,11 +46,11 @@ For manual fixtures use a separate test hub and state directory:
 
 | Setting | Meaning |
 | --- | --- |
-| `AGENT_DISPATCH_RUNTIME=rex` | Enable the Rex backend for Codex and Claude |
-| `AGENT_DISPATCH_REX_SOCKET` | Absolute local Rex socket path |
-| `AGENT_DISPATCH_REX_CODEX_SOCKET` | Absolute socket path for a dedicated Codex app-server |
-| `AGENT_DISPATCH_REX_SESSION` | Full Rex session ID or unique existing label |
-| `AGENT_DISPATCH_REX_CREATE_SESSION` | Create the configured label on the first eligible dispatch if it is missing |
+| `AXON_RUNTIME=rex` | Enable the Rex backend for Codex and Claude |
+| `AXON_REX_SOCKET` | Absolute local Rex socket path |
+| `AXON_REX_CODEX_SOCKET` | Absolute socket path for a dedicated Codex app-server |
+| `AXON_REX_SESSION` | Full Rex session ID or unique existing label |
+| `AXON_REX_CREATE_SESSION` | Create the configured label on the first eligible dispatch if it is missing |
 
 The consumer saves a launch receipt before worker creation. Codex uses its
 native input queue. Claude uses its native initial prompt with a fresh exact
@@ -78,7 +78,7 @@ any manual recovery. Uncertain receipts are never automatically relaunched.
 | Column | Writer | Meaning |
 |---|---|---|
 | `dispatch` | anyone / job | `Requested` = open an agent session; `Started` and `Failed` are written only by this job |
-| `notes` | job (append only) | on `Failed`: `Agent Dispatch <time>: <reason>` |
+| `notes` | job (append only) | on `Failed`: `Axon <time>: <reason>` |
 | `title`, `lane`, `status` | read | `lane = Me` and closed tasks are refused (`Failed`) |
 | `due_date`, `blocked_by_ids` | read | future tasks and tasks with open or missing blockers remain Requested |
 
@@ -91,8 +91,8 @@ also stay pending. Quiet long polls and a 30-second check during event bursts
 recheck pending requests, so reaching a due
 time or completing a blocker does not require resubmission.
 
-Date-only dues use the host local calendar, or `AGENT_DISPATCH_TIME_ZONE` (IANA)
-and `AGENT_DISPATCH_DAY_START_MINUTES` (0 through 1439). Floating times use that
+Date-only dues use the host local calendar, or `AXON_TIME_ZONE` (IANA)
+and `AXON_DAY_START_MINUTES` (0 through 1439). Floating times use that
 zone; timezone-qualified instants retain their exact time. Match the producer
 calendar during rollout. Holds never change task status, deadlines, lanes or notes.
 
@@ -102,8 +102,8 @@ launched twice.
 
 ## Automatic due tasks (opt-in)
 
-Set `AGENT_DISPATCH_DUE_TASKS_ENABLED=true` and
-`AGENT_DISPATCH_DUE_TASKS_SINCE=YYYY-MM-DD` to admit an explicit earliest due
+Set `AXON_DUE_TASKS_ENABLED=true` and
+`AXON_DUE_TASKS_SINCE=YYYY-MM-DD` to admit an explicit earliest due
 date. The module exposes `dueTasks.enable`, `dueTasks.since` and
 `dueTasks.locationStream` (default `location`). It defaults off; existing
 explicit requests keep their configured task-calendar behavior.
@@ -134,7 +134,7 @@ origin intent and settlement state atomically with the phase; old plain receipts
 remain explicit. A stable per-task advisory lock serializes watcher and CLI
 mutations. Do not remove lock files while a process may be running.
 
-`agent-dispatch due-preview` prints currently eligible IDs, titles and due dates,
+`axon due-preview` prints currently eligible IDs, titles and due dates,
 without patching tasks or launching agents. Missing location/access makes preview
 fail with a nonzero exit instead of reporting an empty backlog. Diagnostics use
 stderr, separate from the JSON result. It enables evaluation only for that
@@ -161,18 +161,25 @@ checks, stream access and reviewed candidate floor are verified.
 
 ## Which agent
 
-1. An alias named in the title wins (whole words, longest first, no quota
-   check). Built-in table: `opus` -> Claude `claude-opus-5-5`, `sonnet` ->
-   `claude-sonnet-5`, `fable 5.1` -> `claude-fable-5-1`, `codex` -> Codex at
-   medium reasoning effort (its configured model).
-2. Otherwise Claude with its configured model (or the alias set by
+1. A task whose `agent_id` names a row of the hub's `agents` table gets exactly
+   that agent (harness, model, effort). While that agent's provider has no
+   usage left, or the row cannot be read, the task stays pending: no other
+   agent takes it.
+2. Otherwise an agent name from the `agents` table found in the title wins
+   (whole words, longest first, no quota check). While the table cannot be
+   read, the configured `agents` option applies (built in: `codex`).
+3. Otherwise Claude with its configured model (or the alias set by
    `defaultAgent`) when [quota-axi](https://github.com/kunchenguid/quota-axi)
    shows its provider at or above `minQuotaPercent` (1), else the fallback
    (`codex`) by the same test. Claude counts as available when any configured
    Claude account is; Codex reads the first Codex account, the one the app
    server runs on.
-3. Neither: the request stays `Requested` and starts on the first pass after
+4. Neither: the request stays `Requested` and starts on the first pass after
    usage returns.
+
+Each launched session is recorded as a row of the hub's `agent_sessions` table:
+the harness's own conversation ID as the row ID, the task, agent, model, host,
+launch folder and Rex block. A failed registry write never fails the launch.
 
 ## Accounts
 
@@ -210,7 +217,7 @@ installs a `claude` command that runs every Claude start through
 with its home set (`CLAUDE_CONFIG_DIR=~/.claude-2 claude`, then `/login`).
 Dispatch starts every Claude worker through `agent-account run claude`.
 
-The agent starts bare in the tab, Agent Dispatch waits for it to be idle, then
+The agent starts bare in the tab, Axon waits for it to be idle, then
 sends the prompt.
 
 ## The prompt
@@ -221,7 +228,7 @@ most of the work. The agent documents pending user actions in notes and leaves
 the task open; changing an assigned lane requires explicit user instruction,
 including correction of an initial misclassification.
 
-`~/.config/agent-dispatch/prompt.md` (the `promptFile` option) is user state:
+`~/.config/axon/prompt.md` (the `promptFile` option) is user state:
 absent means the built-in default, which tells the agent to load the `soma`
 skill, read the task in full, start it per the soma-map session-task workflow
 (status In Progress plus its resume line), do the work, propose first for
@@ -229,7 +236,7 @@ design or outward-facing work, and never close its own tab. `{task_id}` and
 `{title}` are filled in. To customize:
 
 ```bash
-agent-dispatch prompt > ~/.config/agent-dispatch/prompt.md   # then edit
+axon prompt > ~/.config/axon/prompt.md   # then edit
 ```
 
 ## Install
@@ -237,34 +244,34 @@ agent-dispatch prompt > ~/.config/agent-dispatch/prompt.md   # then edit
 The flake exports the package and `darwinModules.default`:
 
 ```nix
-services.agent-dispatch = {
+services.axon = {
   enable = true;
   user = "<login user>";
   hubUrl = "https://<hub>";
   subscriptionId = "<subscription id>";
-  credentialCommand = [ "/usr/bin/security" "find-generic-password" "-s" "agent-dispatch" "-a" "hub" "-w" ];
+  credentialCommand = [ "/usr/bin/security" "find-generic-password" "-s" "axon" "-a" "hub" "-w" ];
   # timeZone / dayStartMinutes must match the producer calendar.
   # agents / defaultAgent / fallbackAgent / minQuotaPercent / promptFile / cwd: see nix/darwin.nix
 };
 ```
 
-It runs `agent-dispatch watch` as a kept-alive launchd user agent in the login
+It runs `axon watch` as a kept-alive launchd user agent in the login
 session (so it can read the Keychain and reach the user's Rex server); the log
-is `~/.local/state/agent-dispatch/agent-dispatch.log`. `rex` and `quota-axi`
+is `~/.local/state/axon/axon.log`. `rex` and `quota-axi`
 must be on the daemon's `path` (default: the user's and the system's Nix
 profiles). Claude quota needs quota-axi's one-time Keychain grant
 (`quota-axi --allow-keychain-prompt` from a desktop terminal).
 
 ## Persistent triggers
 
-Agent Dispatch can create a requested task when a condition changes or an
+Axon can create a requested task when a condition changes or an
 event occurs. The existing dispatch consumer opens the agent and records
 acceptance. Use Agent Wake for conditions an existing conversation is waiting on.
 
 On macOS, declare rules in the app's nix-darwin module:
 
 ```nix
-services.agent-dispatch.triggers = {
+services.axon.triggers = {
   disk-cleanup = {
     intervalSeconds = 60;
     taskTemplate = "<soma-task-id>";
@@ -290,11 +297,11 @@ services.agent-dispatch.triggers = {
 };
 ```
 
-`agent-dispatch trigger preview NAME` reports the current source reading
+`axon trigger preview NAME` reports the current source reading
 without writing state or contacting Soma. `trigger status NAME` shows
 the last retained reading and task ID. `trigger run NAME` evaluates the
 rule and may create a task. Outside Nix, set
-`AGENT_DISPATCH_TRIGGER_FILE` to the path of a JSON object keyed by rule
+`AXON_TRIGGER_FILE` to the path of a JSON object keyed by rule
 name. Each value has `source` and `task_template`. Invoke `trigger run` with
 your scheduler. Only run one installed rule per name on a host.
 
@@ -315,7 +322,7 @@ your scheduler. Only run one installed rule per name on a host.
   which waits for the running turn to end and for an empty input box. If no
   worker is open, or `agent-wake` is not installed for Claude, normal
   dispatch starts one replacement. To include an existing cleanup conversation,
-  use `agent-dispatch trigger remember RULE --task TASK_UUID` with its
+  use `axon trigger remember RULE --task TASK_UUID` with its
   verified dispatch task ID. This changes only the rule's candidate list.
 - A schedule fires once per local occurrence. It considers the most
   recent occurrence within its catch-up window. It skips nonexistent
@@ -339,7 +346,7 @@ your scheduler. Only run one installed rule per name on a host.
   `/v1/rows/create` route. Soma records the source template and never edits an
   existing task during creation. Choose a new rule name when changing its hub
   or source type.
-- Use the bundled `src/agent_dispatch/task_creation_policy.json` as the
+- Use the bundled `src/axon/task_creation_policy.json` as the
   `agent-dispatch-tasks-v1` entry in Soma's service-owned
   `ROW_CREATION_POLICIES`. Add the exact `rows:create:agent-dispatch-tasks-v1:<revision>`
   grant alongside the normal dispatch scopes and enroll the consumer with
@@ -351,19 +358,19 @@ your scheduler. Only run one installed rule per name on a host.
 
 1. Catalog `tasks.dispatch` (select `Requested` / `Started` / `Failed`).
 2. As the hub operator create the subscription:
-   `POST /v1/subscriptions {"label": "Agent Dispatch", "sources": [{"table": "tasks", "columns": ["dispatch"]}], "start": "now"}`.
+   `POST /v1/subscriptions {"label": "Axon", "sources": [{"table": "tasks", "columns": ["dispatch"]}], "start": "now"}`.
 3. Add an enrollment profile with exactly these grants and redeploy the hub:
    `subscriptions:consume:<id>`, `tables:read:tasks` (the hub requires a
    whole-table read to consume a subscription),
    `tables:read:tasks:{id,updated_at,hub_at,dispatch,notes}`,
    `tables:patch:tasks:{dispatch,notes}`.
 4. Enroll headlessly and approve the printed link:
-   `soma login --profile <profile> --name "Agent Dispatch <machine>" --start <state>`,
+   `soma login --profile <profile> --name "Axon <machine>" --start <state>`,
    then `soma login --claim <state> --wait` prints the token once.
 5. Store it in the Mac's login Keychain from the desktop session (ssh sessions
    cannot write the Keychain), passing it to `security -i` on stdin:
-   `add-generic-password -A -U -s agent-dispatch -a hub -w <token>`. Then
-   `launchctl kickstart -k gui/$(id -u)/com.alexmiller.agent-dispatch`.
+   `add-generic-password -A -U -s axon -a hub -w <token>`. Then
+   `launchctl kickstart -k gui/$(id -u)/com.alexmiller.axon`.
 
 A replacement Mac enrolls a new credential; revoke the old one at
 `<hub>/login/devices`.
@@ -371,7 +378,7 @@ A replacement Mac enrolls a new credential; revoke the old one at
 ## Develop
 
 `just test`, `just check`, `just fmt`; `just dev` runs the watcher and
-`just run` one reconciliation pass with your `AGENT_DISPATCH_*` environment.
+`just run` one reconciliation pass with your `AXON_*` environment.
 Tests drive the job against an in-process fake hub and a scripted fake backend.
 
 Run `REFLEX_REPO=<checkout> just test` to include the real Reflex occurrence-to-dispatch contract regression. It is skipped without the separate producer checkout.
@@ -406,9 +413,9 @@ and [storage guidance](https://developer.apple.com/documentation/xcode/reducing-
 
 ## Retry failed dispatches
 
-Run `agent-dispatch retry-failed` on the dispatch host to preview the failed
+Run `axon retry-failed` on the dispatch host to preview the failed
 explicit dispatches that can safely be handed back to the queue. Run
-`agent-dispatch retry-failed --apply` to set those rows back to Requested; the
+`axon retry-failed --apply` to set those rows back to Requested; the
 watch service performs the next attempt on the same task IDs.
 
 The command requires a blank handoff receipt and a still-eligible row without
@@ -419,22 +426,22 @@ the prompt. A failed row remains in Soma with its failure details.
 
 ## Failure notifications
 
-Configure `AGENT_DISPATCH_FAILURE_NOTIFICATION_COMMAND` as a JSON argv array
-(Nix: `services.agent-dispatch.failureNotificationCommand`) to alert after a
+Configure `AXON_FAILURE_NOTIFICATION_COMMAND` as a JSON argv array
+(Nix: `services.axon.failureNotificationCommand`) to alert after a
 task transitions to Failed. The command reads a short message with the Soma
 task ID from stdin. Capture text, task titles and error details stay in Soma.
 A command that reports an error or exceeds 45 seconds is logged. The Failed
 task remains available for review and retry.
 
-Configure `AGENT_DISPATCH_REPLICA_SYNC_COMMAND` as a JSON argv array (Nix:
-`services.agent-dispatch.replicaSyncCommand`, for example `["soma" "sync"]`)
+Configure `AXON_REPLICA_SYNC_COMMAND` as a JSON argv array (Nix:
+`services.axon.replicaSyncCommand`, for example `["soma" "sync"]`)
 when agents read tasks from a local replica. It runs right before each prompt,
 so a row created on the hub moments earlier is already local when the agent
 looks it up. A failure or a run over 60 seconds is logged and delivery goes on.
 
 For grouped incident emails and missed-heartbeat alerts, configure
-`AGENT_DISPATCH_HEALTHCHECK_URL_COMMAND` (Nix:
-`services.agent-dispatch.healthcheckUrlCommand`). The command returns a
+`AXON_HEALTHCHECK_URL_COMMAND` (Nix:
+`services.axon.healthcheckUrlCommand`). The command returns a
 dedicated Healthchecks-compatible HTTPS ping URL. The watch loop reports
 health about once a minute after it reconciles the queue. Open failed
 dispatches and retries awaiting agent acknowledgement send a failure ping

@@ -4,17 +4,17 @@ import httpx
 import pytest
 from pydantic import ValidationError
 
-from agent_dispatch.config import CredentialError, Settings, resolve_token
-from agent_dispatch.dispatch import (
+from axon.config import CredentialError, Settings, resolve_token
+from axon.dispatch import (
     DEFAULT_PROMPT,
     Dispatcher,
     agent_name,
     parse_quota,
     short_label,
 )
-from agent_dispatch.errors import BackendError
-from agent_dispatch.hub import Hub
-from agent_dispatch.main import watch
+from axon.errors import BackendError
+from axon.hub import Hub
+from axon.main import watch
 from fakes import SUB, TOKEN, URL, FakeBackend, FakeHub
 
 TASK = "3f403953a8af81518075e507c97ee7e4"
@@ -146,14 +146,18 @@ def test_prompt_file_overrides_the_default(tmp_path):
 @pytest.mark.parametrize(
     ("title", "kind", "args"),
     [
-        ("Use sonnet to tidy the notes", "claude", ("--model", "claude-sonnet-5")),
-        ("research fridges with Fable 5.1", "claude", ("--model", "claude-fable-5-1")),
-        ("opus: rewrite the README", "claude", ("--model", "claude-opus-5-5")),
+        ("Use sonnet to tidy the notes", "claude", ("--model", "claude-sonnet-5-6")),
+        ("opus: rewrite the README", "claude", ("--model", "claude-opus-5-6")),
         ("codex fix the flaky test", "codex", ("-c", "model_reasoning_effort=medium")),
     ],
 )
 def test_a_model_named_in_the_title_wins_without_a_quota_check(tmp_path, title, kind, args):
     fake = FakeHub()
+    fake.agents = [
+        {"id": "s", "name": "Sonnet", "harness": "Claude", "model": "claude-sonnet-5-6"},
+        {"id": "o", "name": "opus", "harness": "Claude", "model": "claude-opus-5-6"},
+        {"id": "c", "name": "codex", "harness": "Codex", "effort": "medium"},
+    ]
     fake.request(TASK, title=title)
     d, backend, quota = dispatcher(tmp_path, fake, quota=Quota(claude=0, codex=0))
     d.reconcile()
@@ -289,7 +293,7 @@ def test_dispatch_failure_notifies_once_after_recording_it(tmp_path, monkeypatch
         calls.append((argv, options["input"]))
         return type("Result", (), {"returncode": 0})()
 
-    monkeypatch.setattr("agent_dispatch.dispatch.subprocess.run", notify)
+    monkeypatch.setattr("axon.dispatch.subprocess.run", notify)
     d = Dispatcher(
         hub_for(fake),
         settings(tmp_path, failure_notification_command=["notify", "--strict"]),
@@ -323,7 +327,7 @@ def test_healthcheck_reports_one_failure_incident_without_capture_details(tmp_pa
         requests.append((url, kwargs["content"]))
         return httpx.Response(200, request=httpx.Request("POST", url))
 
-    monkeypatch.setattr("agent_dispatch.dispatch.subprocess.check_output", credential)
+    monkeypatch.setattr("axon.dispatch.subprocess.check_output", credential)
     monkeypatch.setattr(httpx, "post", post)
     d = Dispatcher(
         hub_for(fake),
@@ -332,9 +336,7 @@ def test_healthcheck_reports_one_failure_incident_without_capture_details(tmp_pa
         Quota(),
     )
     d.report_health()
-    fake.edit(
-        TASK, dispatch="Requested", notes="Agent Dispatch 2026-12-08 03:00 UTC: startup failed"
-    )
+    fake.edit(TASK, dispatch="Requested", notes="Axon 2026-12-08 03:00 UTC: startup failed")
     d.report_health()
     fake.edit(TASK, dispatch="Started")
     d.report_health()
@@ -640,7 +642,7 @@ def test_change_during_quota_selection_prevents_launch(tmp_path):
 )
 def test_due_respects_configured_calendar_and_clock(tmp_path, monkeypatch, due, before, after):
     from datetime import datetime
-    from agent_dispatch import dispatch as module
+    from axon import dispatch as module
 
     clock = [datetime.fromisoformat(before)]
 
@@ -661,7 +663,7 @@ def test_due_respects_configured_calendar_and_clock(tmp_path, monkeypatch, due, 
 
 
 def test_busy_subscription_cannot_starve_a_newly_unblocked_request(tmp_path, monkeypatch):
-    from agent_dispatch import main
+    from axon import main
 
     clock = [0.0]
     monkeypatch.setattr(main.time, "monotonic", lambda: clock[0])
@@ -895,7 +897,7 @@ def test_healthcheck_fails_while_a_request_waits_too_long_for_quota(tmp_path, mo
     fake.request(TASK)
     requests = []
     monkeypatch.setattr(
-        "agent_dispatch.dispatch.subprocess.check_output",
+        "axon.dispatch.subprocess.check_output",
         lambda argv, **kwargs: "https://monitor.example/check\n",
     )
     monkeypatch.setattr(
@@ -933,3 +935,91 @@ def test_healthcheck_fails_while_a_request_waits_too_long_for_quota(tmp_path, mo
         ),
         ("https://monitor.example/check", "No open dispatch failures."),
     ]
+
+
+# --- agents come from the agents table ---------------------------------------
+
+FABLE = {"id": "a1", "name": "fable", "harness": "Claude", "model": "claude-fable-5-2"}
+CODEX = {"id": "a2", "name": "codex", "harness": "Codex", "effort": "medium"}
+
+
+def test_a_task_that_requires_an_agent_gets_exactly_that_agent(tmp_path):
+    fake = FakeHub()
+    fake.agents = [FABLE, CODEX]
+    fake.request(TASK, title="opus would be nice here", agent_id="a2")
+    d, backend, _ = dispatcher(tmp_path, fake)
+    d.reconcile()
+    start = backend.call("agent start")
+    assert start[start.index("--kind") + 1] == "codex"
+    assert fake.rows[TASK]["dispatch"] == "Started"
+
+
+@pytest.mark.parametrize(
+    "agents, status, quota",
+    [
+        ([FABLE, CODEX], 200, {"claude": 60.0, "codex": 0.0}),  # its provider is out of usage
+        ([FABLE], 200, {}),  # the row is gone
+        ([FABLE, CODEX], 403, {}),  # the table cannot be read
+    ],
+)
+def test_a_required_agent_that_is_unavailable_holds_the_task(tmp_path, agents, status, quota):
+    fake = FakeHub()
+    fake.agents, fake.agents_status = agents, status
+    fake.request(TASK, agent_id="a2")
+    d, backend, _ = dispatcher(tmp_path, fake, quota=Quota(**quota))
+    d.reconcile()
+    assert backend.verbs() == ["agent get"]  # never another agent in its place
+    assert fake.rows[TASK]["dispatch"] == "Requested" and TASK in d.quota_held
+
+
+def test_title_aliases_are_the_agent_names_in_the_table(tmp_path):
+    fake = FakeHub()
+    fake.agents = [FABLE, CODEX, {**FABLE, "id": "a3", "name": "gone", "deleted_at": "x"}]
+    fake.request(TASK, title="Fable: plan the trip")
+    fake.request(OTHER, title="gone: not an agent any more")
+    d, backend, _ = dispatcher(tmp_path, fake)
+    d.reconcile()
+    starts = [c for c in backend.calls if c[:2] == ("agent", "start")]
+    assert [s[s.index("--") + 1 :] for s in starts] == [(), ("--model", "claude-fable-5-2")]
+
+
+def test_without_a_readable_agents_table_the_configured_table_applies(tmp_path):
+    fake = FakeHub()
+    fake.agents_status = 403
+    fake.request(TASK, title="codex: tidy up")
+    d, backend, _ = dispatcher(tmp_path, fake)
+    d.reconcile()
+    start = backend.call("agent start")
+    assert start[start.index("--kind") + 1] == "codex"
+    assert fake.rows[TASK]["dispatch"] == "Started"
+
+
+# --- the session registry -----------------------------------------------------
+
+
+def test_a_launched_session_is_registered_with_its_task(tmp_path):
+    fake = FakeHub()
+    fake.agents = [FABLE]
+    fake.request(TASK, title="Compare desks", agent_id="a1")
+    backend = FakeBackend()
+    worker = tmp_path / "worker.json"
+    worker.write_text(json.dumps({"thread": "11111111-1111-4111-8111-111111111111", "block": "b7"}))
+    backend.worker_path = lambda name: worker
+    d, _, _ = dispatcher(tmp_path, fake, backend=backend)
+    d.reconcile()
+    (session,) = fake.sessions
+    assert session["id"] == "11111111-1111-4111-8111-111111111111"
+    assert session["task_ids"] == json.dumps([TASK]) and session["agent_id"] == "a1"
+    assert (session["harness"], session["model"]) == ("Claude", "claude-fable-5-2")
+    assert session["title"] == "Compare desks" and session["display"] == "b7"
+    assert session["cwd"] == str(tmp_path) and session["host"]
+
+
+def test_a_registry_failure_never_fails_the_dispatch(tmp_path):
+    fake = FakeHub()
+    fake.request(TASK)
+    backend = FakeBackend()
+    backend.worker_path = lambda name: tmp_path / "missing.json"
+    d, _, _ = dispatcher(tmp_path, fake, backend=backend)
+    d.reconcile()
+    assert fake.rows[TASK]["dispatch"] == "Started" and fake.sessions == []

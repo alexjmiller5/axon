@@ -1,6 +1,6 @@
-"""Settings from the caller environment (AGENT_DISPATCH_*), resolved at start.
+"""Settings from the caller environment (AXON_*), resolved at start.
 
-The credential seam: AGENT_DISPATCH_TOKEN (literal) or AGENT_DISPATCH_TOKEN_COMMAND
+The credential seam: AXON_TOKEN (literal) or AXON_TOKEN_COMMAND
 (a JSON argv whose stdout is the token). The job never knows which secret store
 its caller uses.
 """
@@ -16,7 +16,7 @@ from zoneinfo import ZoneInfo
 from pydantic import BaseModel, Field, SecretStr, field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
-APP = "agent-dispatch"
+APP = "axon"
 
 
 class CredentialError(Exception):
@@ -29,6 +29,7 @@ class AgentSpec(BaseModel):
     kind: Literal["claude", "codex"]
     model: str | None = None  # None: the agent's own configured default
     effort: str | None = None
+    id: str | None = None  # its row in the agents table, when it came from there
 
     def args(self) -> tuple[str, ...]:
         out = ("--model", self.model) if self.model else ()
@@ -42,14 +43,9 @@ class AgentSpec(BaseModel):
         return out
 
 
-# Aliases matched in a task title (case-insensitive, whole words). Replaced
-# wholesale by AGENT_DISPATCH_AGENTS.
-DEFAULT_AGENTS = {
-    "opus": AgentSpec(kind="claude", model="claude-opus-5-5"),
-    "sonnet": AgentSpec(kind="claude", model="claude-sonnet-5"),
-    "fable 5.1": AgentSpec(kind="claude", model="claude-fable-5-1"),
-    "codex": AgentSpec(kind="codex", effort="medium"),
-}
+# Used only while the hub's agents table cannot be read. Aliases are matched in a
+# task title (case-insensitive, whole words). Replaced wholesale by AXON_AGENTS.
+DEFAULT_AGENTS = {"codex": AgentSpec(kind="codex", effort="medium")}
 
 
 def _xdg(variable: str, fallback: str) -> Path:
@@ -57,7 +53,7 @@ def _xdg(variable: str, fallback: str) -> Path:
 
 
 class Settings(BaseSettings):
-    model_config = SettingsConfigDict(env_prefix="AGENT_DISPATCH_", hide_input_in_errors=True)
+    model_config = SettingsConfigDict(env_prefix="AXON_", hide_input_in_errors=True)
 
     hub_url: str
     subscription_id: str
@@ -141,9 +137,7 @@ def resolve_token(settings: Settings) -> str:
     if settings.token:
         return settings.token.get_secret_value()
     if not settings.token_command:
-        raise CredentialError(
-            "no credential: set AGENT_DISPATCH_TOKEN or AGENT_DISPATCH_TOKEN_COMMAND"
-        )
+        raise CredentialError("no credential: set AXON_TOKEN or AXON_TOKEN_COMMAND")
     try:
         result = subprocess.run(
             settings.token_command, capture_output=True, text=True, timeout=30, check=False

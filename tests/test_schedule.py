@@ -6,7 +6,7 @@ from datetime import UTC, datetime
 import httpx
 import pytest
 
-from agent_dispatch.hub import Hub, HubError
+from axon.hub import Hub, HubError
 
 NOW = datetime(2026, 12, 1, 12, tzinfo=UTC)
 
@@ -16,7 +16,7 @@ def fix(tst, lat=40.7, lon=-74.0, **extra):
 
 
 def calendar(pages):
-    from agent_dispatch.schedule import LocationCalendar
+    from axon.schedule import LocationCalendar
 
     calls = []
 
@@ -131,7 +131,7 @@ def test_new_landing_behind_old_cursor_is_seen_before_delivery():
 
 
 def test_oversized_pages_retry_same_cursor_at_smaller_limit():
-    from agent_dispatch.schedule import LocationCalendar
+    from axon.schedule import LocationCalendar
 
     limits = []
 
@@ -158,7 +158,7 @@ def test_huge_json_integer_does_not_poison_valid_fix_selection():
 
 def test_incremental_checkpoint_survives_restart_and_promotes_future_fix(tmp_path):
     from datetime import timedelta
-    from agent_dispatch.schedule import LocationCalendar
+    from axon.schedule import LocationCalendar
 
     future = fix(NOW.timestamp() + 1, lat=51.5, lon=-0.1)
     pages = {

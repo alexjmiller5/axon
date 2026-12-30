@@ -1,46 +1,47 @@
-# Agent Dispatch - agent instructions
+# Axon - agent instructions
 
 A launchd job on an always-on Mac that turns Soma tasks marked
 `dispatch = Requested` into agent sessions in new Rex panes. Built from the
-mini-job template: one long-lived user agent (`agent-dispatch watch`) holding an
+mini-job template: one long-lived user agent (`axon watch`) holding an
 outbound long poll on a Soma hub subscription. README.md has the row contract,
 agent choice, install and service setup.
 
 ## Layout
 
-- `src/agent_dispatch/config.py` - `Settings` (`AGENT_DISPATCH_*` env, built in
+- `src/axon/config.py` - `Settings` (`AXON_*` env, built in
   `cli()`, never at import), the agent alias table, the credential seam
   (`TOKEN` literal or `TOKEN_COMMAND` JSON argv).
-- `src/agent_dispatch/hub.py` - durable-pull-v1 poll/ack, projected pulls,
+- `src/axon/hub.py` - durable-pull-v1 poll/ack, projected pulls,
   revision-checked patches. Never a hot loop: 401/403 and a missing credential
   wait an hour, 429/5xx honor Retry-After or back off 1 to 60 s.
-- `src/agent_dispatch/errors.py` - the backend error type, keyed by a stable code.
-- `src/agent_dispatch/rex_codex.py` - opt-in Codex queue CLI for a Rex TUI attached
+- `src/axon/errors.py` - the backend error type, keyed by a stable code.
+- `src/axon/rex_codex.py` - opt-in Codex queue CLI for a Rex TUI attached
   to a dedicated app-server, correlated native acceptance and fail-closed retry
   receipts. Independent of production Soma routing and terminal input.
-- `src/agent_dispatch/rex_runtime.py` - Codex and Claude worker provisioning in
+- `src/axon/rex_runtime.py` - Codex and Claude worker provisioning in
   Rex with native input and acceptance. Retains launch receipts and
   reconciles a lost Rex reply by a unique receipt-tagged block. Remote Codex
   checks rex-tab-title with the recorded block and thread before prompting. Claude uses
   a native initial prompt and retains the TUI's approval interactions. With a
   prompt file present, both agents receive a short opening message (task title on
   its own line, row id, the file's path) instead of the template body.
-- `src/agent_dispatch/dispatch.py` - one task: guards, adopt-by-agent-name,
-  agent choice (title alias, then quota-axi), selected backend start bare ->
+- `src/axon/dispatch.py` - one task: guards, adopt-by-agent-name,
+  agent choice (the task's required `agent_id`, a title alias from the hub's
+  `agents` table, then quota-axi), the `agent_sessions` registry row, selected backend start bare ->
   wait idle -> prompt (a stalled prompt gets Enter, never a resend), then the
   `Started` / `Failed` patch. No usage on any account leaves the request queued.
-- `src/agent_dispatch/accounts.py` - `agent-account`: the account list, per-account
+- `src/axon/accounts.py` - `agent-account`: the account list, per-account
   quota-axi reads and `run`, which starts Claude or Codex on the first account
   with usage left. `nix/home.nix` installs it and links shared account-home
   entries.
-- `src/agent_dispatch/schedule.py` - incremental indexed stream reads, newest-event
+- `src/axon/schedule.py` - incremental indexed stream reads, newest-event
   selection and offline IANA zone lookup. A serialized atomic cache binds its
   checkpoint, selection and future observations to hub/stream. Share snapshots
   for 30 seconds; catch up before delivery. Incomplete reads never advance state.
   Generation changes, damaged cache and a selected fix made future by clock
   rollback rebuild from the archive. At most 10,000 distinct future timestamps
   and 8 MB of cache are retained; exceeding capacity holds automatic work.
-- `src/agent_dispatch/triggers.py` - recurring rule sources, local restart-safe
+- `src/axon/triggers.py` - recurring rule sources, local restart-safe
   incident state and create-only task requests. Each rule uses normal dispatch
   eligibility and launch receipts through the Soma consumer. Disk rules with
   `step_bytes` retain the lowest pending level and serialize cleanup tasks.
@@ -48,8 +49,8 @@ agent choice, install and service setup.
   Claude follow-ups go through `agent-wake deliver` and count as accepted once the transcript shows them.
   Worker receipts named in trigger state outlive their closed tasks, so the next alert can find the tab.
   Only local trigger state links the previous task to the current one.
-- `src/agent_dispatch/main.py` - the watch loop and CLI, including trigger commands.
-- `nix/darwin.nix` - `services.agent-dispatch` (generic options only).
+- `src/axon/main.py` - the watch loop and CLI, including trigger commands.
+- `nix/darwin.nix` - `services.axon` (generic options only).
 
 ## Rules
 
@@ -102,11 +103,15 @@ agent choice, install and service setup.
 ## Service contract (Soma)
 
 Consumer of the Soma hub through its supported API with its own enrolled
-profile credential (`agent-dispatch-v1`): `subscriptions:consume:<id>`,
+profile credential (`axon-v1`): `subscriptions:consume:<id>`,
 `tables:read:tasks` (the hub requires a whole-table read for a subscription
 consumer), column reads `id,updated_at,hub_at,dispatch,notes` and patches of
-`dispatch,notes` only. Automatic due dispatch additionally requires the consumer's
-exact `streams:read:<location-stream>` grant. No files or other tables. Opt-in trigger rules additionally need task
+`dispatch,notes` only, `tables:read:agents` (required agents and title aliases)
+and `tables:write:agent_sessions` (one registry row per launched session,
+insert only). Automatic due dispatch additionally requires the consumer's
+exact `streams:read:<location-stream>` grant. No files or other tables.
+`agent-dispatch-tasks-v1` and `agent-dispatch-rule` are the Soma creation
+policy's identifiers, bound to its revision. Opt-in trigger rules additionally need task
 creation through the app's exact revision-bound Soma policy. The token lives
 in the Mac's login Keychain; rotating or revoking it touches only this job.
 Rex, quota-axi and the agents are the user's own installs on the same Mac.
@@ -117,5 +122,5 @@ uv + pytest + Ruff, venv and bytecode outside the iCloud checkout (justfile).
 `just test` (fake hub via `httpx.MockTransport`, scripted fake backend in `tests/fakes.py`),
 `just check` (Ruff + `nix flake check`), `nix build`. TDD; mutation-test new
 branches. Deploy = push, then bump the flake input in the consumer's nix-config
-and rebuild that Mac; verify `launchctl list com.alexmiller.agent-dispatch` and
+and rebuild that Mac; verify `launchctl list com.alexmiller.axon` and
 the log (`just logs`).

@@ -1,5 +1,5 @@
-# nix-darwin module: Agent Dispatch as a kept-alive launchd USER agent
-# (`agent-dispatch watch`) holding an outbound long poll on a Soma hub
+# nix-darwin module: Axon as a kept-alive launchd USER agent
+# (`axon watch`) holding an outbound long poll on a Soma hub
 # subscription over tasks.dispatch. Each Requested task becomes an agent session
 # in a new pane of the user's Rex server. Nothing reaches into this machine.
 #
@@ -12,11 +12,11 @@ self:
 { config, lib, pkgs, ... }:
 
 let
-  cfg = config.services.agent-dispatch;
-  exe = lib.getExe' cfg.package "agent-dispatch";
+  cfg = config.services.axon;
+  exe = lib.getExe' cfg.package "axon";
   optional = name: value: lib.optionalAttrs (value != null) { ${name} = value; };
 
-  triggerFile = pkgs.writeText "agent-dispatch-triggers.json" (builtins.toJSON (
+  triggerFile = pkgs.writeText "axon-triggers.json" (builtins.toJSON (
     lib.mapAttrs (_: rule: {
       inherit (rule) source;
       task_template = rule.taskTemplate;
@@ -26,51 +26,51 @@ let
   environment = {
     HOME = "/Users/${cfg.user}";
     PATH = cfg.path;
-    AGENT_DISPATCH_HUB_URL = cfg.hubUrl;
-    AGENT_DISPATCH_SUBSCRIPTION_ID = cfg.subscriptionId;
-    AGENT_DISPATCH_STATE_DIR = cfg.stateDir;
-    AGENT_DISPATCH_RUNTIME = cfg.runtime;
-    AGENT_DISPATCH_CWD = cfg.cwd;
-    AGENT_DISPATCH_PROMPT_FILE = cfg.promptFile;
-    AGENT_DISPATCH_DUE_TASKS_ENABLED = lib.boolToString cfg.dueTasks.enable;
-    AGENT_DISPATCH_LOCATION_STREAM = cfg.dueTasks.locationStream;
-    AGENT_DISPATCH_DAY_START_MINUTES = toString cfg.dayStartMinutes;
+    AXON_HUB_URL = cfg.hubUrl;
+    AXON_SUBSCRIPTION_ID = cfg.subscriptionId;
+    AXON_STATE_DIR = cfg.stateDir;
+    AXON_RUNTIME = cfg.runtime;
+    AXON_CWD = cfg.cwd;
+    AXON_PROMPT_FILE = cfg.promptFile;
+    AXON_DUE_TASKS_ENABLED = lib.boolToString cfg.dueTasks.enable;
+    AXON_LOCATION_STREAM = cfg.dueTasks.locationStream;
+    AXON_DAY_START_MINUTES = toString cfg.dayStartMinutes;
   }
   // lib.optionalAttrs (cfg.credentialCommand != [ ]) {
-    AGENT_DISPATCH_TOKEN_COMMAND = builtins.toJSON cfg.credentialCommand;
+    AXON_TOKEN_COMMAND = builtins.toJSON cfg.credentialCommand;
   }
   // lib.optionalAttrs (cfg.failureNotificationCommand != [ ]) {
-    AGENT_DISPATCH_FAILURE_NOTIFICATION_COMMAND = builtins.toJSON cfg.failureNotificationCommand;
+    AXON_FAILURE_NOTIFICATION_COMMAND = builtins.toJSON cfg.failureNotificationCommand;
   }
   // lib.optionalAttrs (cfg.replicaSyncCommand != [ ]) {
-    AGENT_DISPATCH_REPLICA_SYNC_COMMAND = builtins.toJSON cfg.replicaSyncCommand;
+    AXON_REPLICA_SYNC_COMMAND = builtins.toJSON cfg.replicaSyncCommand;
   }
   // lib.optionalAttrs (cfg.healthcheckUrlCommand != [ ]) {
-    AGENT_DISPATCH_HEALTHCHECK_URL_COMMAND = builtins.toJSON cfg.healthcheckUrlCommand;
+    AXON_HEALTHCHECK_URL_COMMAND = builtins.toJSON cfg.healthcheckUrlCommand;
   }
-  // lib.optionalAttrs (cfg.triggers != { }) { AGENT_DISPATCH_TRIGGER_FILE = toString triggerFile; }
-  // optional "AGENT_DISPATCH_DUE_TASKS_SINCE" cfg.dueTasks.since
-  // optional "AGENT_DISPATCH_TIME_ZONE" cfg.timeZone
+  // lib.optionalAttrs (cfg.triggers != { }) { AXON_TRIGGER_FILE = toString triggerFile; }
+  // optional "AXON_DUE_TASKS_SINCE" cfg.dueTasks.since
+  // optional "AXON_TIME_ZONE" cfg.timeZone
   // {
-    AGENT_DISPATCH_REX_SOCKET = cfg.rex.socket;
-    AGENT_DISPATCH_REX_CODEX_SOCKET = cfg.rex.codexSocket;
-    AGENT_DISPATCH_REX_SESSION = cfg.rex.session;
-    AGENT_DISPATCH_REX_CREATE_SESSION = if cfg.rex.createSession then "true" else "false";
+    AXON_REX_SOCKET = cfg.rex.socket;
+    AXON_REX_CODEX_SOCKET = cfg.rex.codexSocket;
+    AXON_REX_SESSION = cfg.rex.session;
+    AXON_REX_CREATE_SESSION = if cfg.rex.createSession then "true" else "false";
   }
-  // optional "AGENT_DISPATCH_DEFAULT_AGENT" cfg.defaultAgent
-  // optional "AGENT_DISPATCH_FALLBACK_AGENT" cfg.fallbackAgent
+  // optional "AXON_DEFAULT_AGENT" cfg.defaultAgent
+  // optional "AXON_FALLBACK_AGENT" cfg.fallbackAgent
   // lib.optionalAttrs (cfg.agents != null) {
-    AGENT_DISPATCH_AGENTS = builtins.toJSON (
+    AXON_AGENTS = builtins.toJSON (
       lib.mapAttrs (_: a: lib.filterAttrs (_: v: v != null) a) cfg.agents
     );
   }
   // lib.optionalAttrs (cfg.minQuotaPercent != null) {
-    AGENT_DISPATCH_MIN_QUOTA_PERCENT = toString cfg.minQuotaPercent;
+    AXON_MIN_QUOTA_PERCENT = toString cfg.minQuotaPercent;
   };
 
-  # The CLI with this machine's settings, so `agent-dispatch prompt` and `once`
+  # The CLI with this machine's settings, so `axon prompt` and `once`
   # in a shell see the same configuration as the daemon.
-  wrapper = pkgs.writeShellScriptBin "agent-dispatch" ''
+  wrapper = pkgs.writeShellScriptBin "axon" ''
     ${lib.concatStrings (lib.mapAttrsToList (k: v: "export ${k}=${lib.escapeShellArg v}\n") (removeAttrs environment [ "HOME" "PATH" ]))}
     exec ${exe} "$@"
   '';
@@ -96,7 +96,7 @@ let
 in
 {
   imports = [ ./manual-steps.nix ];
-  options.services.agent-dispatch = {
+  options.services.axon = {
     enable = lib.mkEnableOption "opening an agent session in Rex for each Soma task marked dispatch Requested";
 
     package = lib.mkOption {
@@ -129,7 +129,7 @@ in
         argv printing this job's own hub token, run in the agent's login session
         (e.g. a login-Keychain lookup). Never put the token itself in Nix.
       '';
-      example = [ "/usr/bin/security" "find-generic-password" "-s" "agent-dispatch" "-a" "hub" "-w" ];
+      example = [ "/usr/bin/security" "find-generic-password" "-s" "axon" "-a" "hub" "-w" ];
     };
 
     failureNotificationCommand = lib.mkOption {
@@ -221,7 +221,7 @@ in
           };
           source = lib.mkOption {
             type = lib.types.attrsOf lib.types.anything;
-            description = "Agent Dispatch source definition. See the CLI and README for disk, schedule and command formats. Do not put secrets here.";
+            description = "Axon source definition. See the CLI and README for disk, schedule and command formats. Do not put secrets here.";
           };
         };
       });
@@ -241,11 +241,11 @@ in
 
     promptFile = lib.mkOption {
       type = lib.types.str;
-      default = "/Users/${cfg.user}/.config/agent-dispatch/prompt.md";
-      defaultText = lib.literalExpression ''"/Users/''${user}/.config/agent-dispatch/prompt.md"'';
+      default = "/Users/${cfg.user}/.config/axon/prompt.md";
+      defaultText = lib.literalExpression ''"/Users/''${user}/.config/axon/prompt.md"'';
       description = ''
         The prompt template ({task_id} and {title} are filled in). User state:
-        absent means the built-in default; `agent-dispatch prompt > <file>` starts
+        absent means the built-in default; `axon prompt > <file>` starts
         a copy to edit.
       '';
     };
@@ -254,11 +254,11 @@ in
       type = lib.types.nullOr (lib.types.attrsOf agentType);
       default = null;
       description = ''
-        Alias table: an alias named in a task title (whole words, longest first)
-        picks that agent. Replaces the built-in table (opus, sonnet, fable 5.1,
-        codex); null keeps it.
+        Alias table used while the hub's agents table cannot be read: an alias
+        named in a task title (whole words, longest first) picks that agent.
+        Replaces the built-in table (codex); null keeps it.
       '';
-      example = lib.literalExpression ''{ opus = { kind = "claude"; model = "claude-opus-5-5"; }; codex = { kind = "codex"; effort = "medium"; }; }'';
+      example = lib.literalExpression ''{ opus = { kind = "claude"; model = "claude-opus-5-6"; }; codex = { kind = "codex"; effort = "medium"; }; }'';
     };
 
     defaultAgent = lib.mkOption {
@@ -288,14 +288,14 @@ in
 
     stateDir = lib.mkOption {
       type = lib.types.str;
-      default = "/Users/${cfg.user}/.local/state/agent-dispatch";
-      defaultText = lib.literalExpression ''"/Users/''${user}/.local/state/agent-dispatch"'';
+      default = "/Users/${cfg.user}/.local/state/axon";
+      defaultText = lib.literalExpression ''"/Users/''${user}/.local/state/axon"'';
       description = "State and the log (XDG state dir).";
     };
 
     label = lib.mkOption {
       type = lib.types.str;
-      default = "com.alexmiller.agent-dispatch";
+      default = "com.alexmiller.axon";
       description = "launchd Label (immutable once shipped).";
     };
   };
@@ -303,11 +303,11 @@ in
   config = lib.mkIf cfg.enable (lib.mkMerge [ {
     assertions = [ {
       assertion = !cfg.dueTasks.enable || cfg.dueTasks.since != null;
-      message = "Agent Dispatch automatic due tasks require dueTasks.since before activation.";
+      message = "Axon automatic due tasks require dueTasks.since before activation.";
     } ] ++ lib.mapAttrsToList (name: rule: {
       assertion = builtins.match "[A-Za-z0-9][A-Za-z0-9_-]{0,63}" name != null
         && builtins.elem (rule.source.type or null) [ "disk" "schedule" "command" ];
-      message = "Agent Dispatch trigger ${name} requires a valid name and a disk, schedule, or command source.";
+      message = "Axon trigger ${name} requires a valid name and a disk, schedule, or command source.";
     }) cfg.triggers;
 
     # agent-account (on the daemon PATH) starts each Claude worker on a login
@@ -323,10 +323,10 @@ in
       /usr/bin/sudo -u ${lib.escapeShellArg cfg.user} /bin/mkdir -p ${lib.escapeShellArg cfg.stateDir}
     '';
 
-    launchd.user.agents.agent-dispatch-codex.serviceConfig = lib.mkIf (cfg.runtime == "rex") {
+    launchd.user.agents.axon-codex.serviceConfig = lib.mkIf (cfg.runtime == "rex") {
       Label = "${cfg.label}.codex";
       ProgramArguments = [
-        (toString (pkgs.writeShellScript "agent-dispatch-codex" ''
+        (toString (pkgs.writeShellScript "axon-codex" ''
           set -eu
           umask 077
           mkdir -p ${lib.escapeShellArg (builtins.dirOf cfg.rex.codexSocket)}
@@ -342,7 +342,7 @@ in
       StandardErrorPath = "${cfg.stateDir}/codex-app-server.log";
     };
 
-    launchd.user.agents.agent-dispatch.serviceConfig = {
+    launchd.user.agents.axon.serviceConfig = {
       Label = cfg.label;
       ProgramArguments = [ exe "watch" ];
       EnvironmentVariables = environment;
@@ -352,12 +352,12 @@ in
       ThrottleInterval = 30;
       ProcessType = "Background";
       WorkingDirectory = cfg.stateDir;
-      StandardOutPath = "${cfg.stateDir}/agent-dispatch.log";
-      StandardErrorPath = "${cfg.stateDir}/agent-dispatch.log";
+      StandardOutPath = "${cfg.stateDir}/axon.log";
+      StandardErrorPath = "${cfg.stateDir}/axon.log";
     };
   } {
     launchd.user.agents = lib.mapAttrs' (name: rule:
-      lib.nameValuePair "agent-dispatch-trigger-${name}" {
+      lib.nameValuePair "axon-trigger-${name}" {
         serviceConfig = {
           Label = "${cfg.label}.trigger.${name}";
           ProgramArguments = [ exe "trigger" "run" name ];
@@ -366,7 +366,7 @@ in
           StartInterval = rule.intervalSeconds;
           ProcessType = "Background";
           WorkingDirectory = cfg.stateDir;
-          StandardErrorPath = "${cfg.stateDir}/agent-dispatch.log";
+          StandardErrorPath = "${cfg.stateDir}/axon.log";
         };
       }
     ) (lib.filterAttrs (_: rule: rule.enable) cfg.triggers);

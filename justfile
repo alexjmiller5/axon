@@ -1,18 +1,18 @@
 set shell := ["bash", "-cu"]
 # Keep the venv and bytecode out of the (iCloud-synced) checkout.
-export UV_PROJECT_ENVIRONMENT := env_var("HOME") + "/.cache/uv-venvs/agent-dispatch"
-export PYTHONPYCACHEPREFIX := env_var("HOME") + "/.cache/pycache/agent-dispatch"
+export UV_PROJECT_ENVIRONMENT := env_var("HOME") + "/.cache/uv-venvs/axon"
+export PYTHONPYCACHEPREFIX := env_var("HOME") + "/.cache/pycache/axon"
 
 default:
     @just --list
 
-# The long-poll daemon with the caller's environment (AGENT_DISPATCH_* variables)
+# The long-poll daemon with the caller's environment (AXON_* variables)
 dev:
-    uv run agent-dispatch watch
+    uv run axon watch
 
 # One reconciliation pass over Requested tasks, no polling
 run:
-    uv run agent-dispatch once
+    uv run axon once
 
 test:
     uv run pytest
@@ -26,6 +26,6 @@ fmt:
 
 # Tail the installed agent's log (on the always-on Mac)
 logs:
-    tail -F "${XDG_STATE_HOME:-$HOME/.local/state}/agent-dispatch/agent-dispatch.log"
+    tail -F "${XDG_STATE_HOME:-$HOME/.local/state}/axon/axon.log"
 
 # --- project-specific recipes below (one-offs live in scripts/, run directly) ---

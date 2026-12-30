@@ -36,7 +36,7 @@ in
     package = lib.mkOption {
       type = lib.types.package;
       default = self.packages.${pkgs.stdenv.hostPlatform.system}.default;
-      defaultText = lib.literalExpression "agent-dispatch.packages.\${system}.default";
+      defaultText = lib.literalExpression "axon.packages.\${system}.default";
     };
     minPercent = lib.mkOption {
       type = lib.types.ints.between 0 100;

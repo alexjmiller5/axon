@@ -8,6 +8,7 @@ every decision re-reads the row, so redelivered events and restarts are safe.
 
 import json
 import re
+import socket
 import subprocess
 from collections.abc import Callable
 from datetime import UTC, date, datetime, time, timedelta
@@ -38,6 +39,7 @@ COLUMNS = [
     "due_date",
     "blocked_by_ids",
     "agent_sessions",
+    "agent_id",
     "notes",
     "body",
     "deleted_at",
@@ -45,9 +47,10 @@ COLUMNS = [
     "hub_at",
 ]
 KINDS = ("claude", "codex")
+AGENT_COLUMNS = ["id", "name", "harness", "model", "effort", "deleted_at"]
 
 DEFAULT_PROMPT = """\
-Agent Dispatch sent you one task to work: soma `tasks` row {task_id} - "{title}".
+Axon sent you one task to work: soma `tasks` row {task_id} - "{title}".
 
 1. Load the `soma` skill and read the task row in full first (title, notes, links, body, agent_sessions, project_ids, blocked_by_ids). Its notes are the user's instructions.
 2. This row is your session's task: follow soma-map's agent session-task workflow. Start it with one write - status In Progress and APPEND your resume line to agent_sessions. Close it when the work is done and verified: status Completed, ai_completed 1 (Reflex stamps the close date; never write it).
@@ -165,9 +168,7 @@ class Dispatcher:
         rows.extend(
             row
             for row in self.hub.rows(TABLE, columns, {"dispatch": "Requested"})
-            if re.search(
-                r"^Agent Dispatch \d{4}-\d{2}-\d{2} .* UTC:", row["notes"] or "", re.MULTILINE
-            )
+            if re.search(r"^Axon \d{4}-\d{2}-\d{2} .* UTC:", row["notes"] or "", re.MULTILINE)
         )
         failures = sum(
             not row["deleted_at"]
@@ -336,7 +337,7 @@ class Dispatcher:
                 )
         disk = self.disk_context(task)
         title = row["title"] or ""
-        spec, why = self.choose(title, prefer_codex=True) if disk else self.choose(title)
+        spec, why = self.choose(title, prefer_codex=bool(disk), required=row.get("agent_id"))
         if spec is None:
             # No account has usage: the request waits for the next pass.
             log.info("capture queued", task=task, reason=why)
@@ -359,7 +360,35 @@ class Dispatcher:
                 task, f"Could not start an agent ({spec.kind}): {error}", automatic=automatic
             )
         log.info("dispatched", task=task, agent=name, kind=spec.kind, model=spec.model, why=why)
+        self.register_session(name, spec, row)
         self.mark(task, {"dispatch": "Started"}, automatic=automatic)
+
+    def register_session(self, name: str, spec: AgentSpec, row: dict) -> None:
+        """Best effort: the registry describes sessions; receipts guard launches.
+        shortcut: a worker reused for a later task keeps only its first task link,
+        add a task_ids update when something reads sessions per task."""
+        worker_path = getattr(self.backend, "worker_path", None)
+        if worker_path is None:
+            return
+        try:
+            worker = json.loads(worker_path(name).read_text())
+            stamp = self.clock().strftime("%Y-%m-%dT%H:%M:%S.") + "000Z"
+            session = {
+                "id": worker["thread"],
+                "title": row["title"] or "Task",
+                "harness": spec.kind.capitalize(),
+                "agent_id": spec.id,
+                "model": spec.model,
+                "host": socket.gethostname().split(".")[0],
+                "cwd": str(self.settings.cwd),
+                "display": worker.get("block"),
+                "task_ids": json.dumps([row["id"]]),
+                "status": "In Progress",
+                "updated_at": stamp,
+            }
+            self.hub.insert("agent_sessions", [session])
+        except (OSError, ValueError, KeyError, TypeError, HubError) as error:
+            log.warning("session not registered", task=row["id"], reason=type(error).__name__)
 
     def eligible(self, row: dict, *, now=None, zone=None) -> bool:
         """Requested means pending intent, never permission to bypass a hold."""
@@ -474,8 +503,37 @@ class Dispatcher:
                     return state
         return {}
 
-    def choose(self, title: str, *, prefer_codex=False) -> tuple[AgentSpec | None, str]:
-        agents = self.settings.agents
+    def agent_table(self) -> dict[str, AgentSpec] | None:
+        """Live rows of the hub's agents table by lowercased name; None when unreadable."""
+        try:
+            rows = self.hub.rows("agents", AGENT_COLUMNS, {})
+        except HubError as error:
+            log.warning("agents table unavailable", reason=str(error))
+            return None
+        return {
+            row["name"].lower(): AgentSpec(
+                kind=row["harness"].lower(), model=row["model"], effort=row["effort"], id=row["id"]
+            )
+            for row in rows
+            if not row.get("deleted_at") and (row.get("harness") or "").lower() in KINDS
+        }
+
+    def choose(
+        self, title: str, *, prefer_codex=False, required=None
+    ) -> tuple[AgentSpec | None, str]:
+        table = self.agent_table()
+        floor = self.settings.min_quota_percent
+        if required:
+            # Required means required: hold the task, never start another agent in its place.
+            found = [(name, spec) for name, spec in (table or {}).items() if spec.id == required]
+            if not found:
+                return None, f"required agent {required} is not in the agents table"
+            name, spec = found[0]
+            percent = self.quota().get(spec.kind)
+            if percent is None or percent < floor:
+                return None, f"required agent {name} has no quota left"
+            return spec, f"required by the task ({name})"
+        agents = {**self.settings.agents, **table} if table else self.settings.agents
         for alias in sorted(agents, key=len, reverse=True):
             if _alias_pattern(alias).search(title):
                 return agents[alias], f"named in the title ({alias})"
@@ -610,7 +668,7 @@ class Dispatcher:
         self.mark(
             task,
             {"dispatch": "Failed"},
-            note=f"Agent Dispatch {stamp}: {reason}",
+            note=f"Axon {stamp}: {reason}",
             automatic=automatic,
         )
 

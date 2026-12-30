@@ -2,8 +2,8 @@ import json
 
 import pytest
 
-from agent_dispatch import accounts
-from agent_dispatch.accounts import Account, load, pick, run_argv
+from axon import accounts
+from axon.accounts import Account, load, pick, run_argv
 
 
 def write_config(tmp_path, **extra):

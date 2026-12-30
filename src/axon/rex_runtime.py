@@ -248,7 +248,7 @@ class RexCodex:
                             "content": [
                                 {
                                     "type": "input_text",
-                                    "text": "Agent Dispatch opened this session for a new task.",
+                                    "text": "Axon opened this session for a new task.",
                                 }
                             ],
                         }
@@ -347,7 +347,7 @@ class RexCodex:
             return text.strip()
         shown = " ".join((title or "").split())
         return (
-            "Agent Dispatch sent you one task:\n\n"
+            "Axon sent you one task:\n\n"
             + (f"{shown}\n\n" if shown else "")
             + f"soma `tasks` row {worker['task']}. "
             f"Read {self.prompt_file} and follow it; {{task_id}} there is that row."
