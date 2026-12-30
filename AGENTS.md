@@ -111,8 +111,10 @@ profile credential (`axon-v1`): `subscriptions:consume:<id>`,
 `tables:read:tasks` (the hub requires a whole-table read for a subscription
 consumer), column reads `id,updated_at,hub_at,dispatch,notes` and patches of
 `dispatch,notes,due_date` only (`due_date` for routed messages), `tables:read:agents` (required agents and title aliases)
-and `tables:write:agent_sessions` (one registry row per launched session,
-insert only). Automatic due dispatch additionally requires the consumer's
+`tables:write:agent_sessions` (one registry row per launched session) and,
+on `agent_sessions`, column reads `id,updated_at,hub_at,status,display,task_ids`
+with patches of `status,display,task_ids` (the row is marked Completed when
+its task closes). Automatic due dispatch additionally requires the consumer's
 exact `streams:read:<location-stream>` grant. No files or other tables.
 `agent-dispatch-tasks-v1` and `agent-dispatch-rule` are the Soma creation
 policy's identifiers, bound to its revision. Opt-in trigger rules additionally need task

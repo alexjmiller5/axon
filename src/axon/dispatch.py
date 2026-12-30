@@ -49,6 +49,7 @@ COLUMNS = [
 ]
 KINDS = ("claude", "codex")
 AGENT_COLUMNS = ["id", "name", "harness", "model", "effort", "deleted_at"]
+SESSION_COLUMNS = ["id", "status", "updated_at", "hub_at"]
 # Historical/ambiguous pause prose stays held until explicitly cleared.
 PAUSED = re.compile(
     r"^\s*(?:#{1,6}\s*)?(?:\d{4}-\d{2}-\d{2}[: ]+)?(?:PAUSED\b|USER-DEFERRED\b|DEFERRED\b|ON HOLD\b|Resume only when\b)",
@@ -159,7 +160,8 @@ class Dispatcher:
         reusable |= {state.get("task") for state in self.trigger_states()}
         for path in workers.iterdir():
             try:
-                task = json.loads(path.read_text())["task"]
+                worker = json.loads(path.read_text())
+                task = worker["task"]
             except (OSError, ValueError, KeyError, TypeError):
                 continue
             if task in reusable:
@@ -169,8 +171,23 @@ class Dispatcher:
                 continue
             with self.handoffs.lock(task) as acquired:
                 if acquired:
+                    self.close_session(worker.get("thread"))
                     self.handoffs.path(task).unlink(missing_ok=True)
                     path.unlink(missing_ok=True)
+
+    def close_session(self, session: str | None) -> None:
+        """Best effort, like registration: the registry follows the closed task.
+        shortcut: a failed close leaves the row In Progress for good,
+        sweep stale rows when something acts on session status."""
+        if not session:
+            return
+        try:
+            for row in self.hub.rows("agent_sessions", SESSION_COLUMNS, {"id": session}):
+                if row["status"] == "In Progress":
+                    revision = {"updated_at": row["updated_at"], "hub_at": row["hub_at"]}
+                    self.hub.patch("agent_sessions", session, {"status": "Completed"}, revision)
+        except (HubError, RevisionConflict) as error:
+            log.warning("session not closed", session=session, reason=type(error).__name__)
 
     def report_health(self) -> None:
         command = self.settings.healthcheck_url_command

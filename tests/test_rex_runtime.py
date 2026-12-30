@@ -461,9 +461,11 @@ def test_receipts_are_pruned_only_once_their_task_is_closed(tmp_path):
     dispatcher.prune_receipts()
     assert worker.exists() and receipt.exists()
 
+    assert [s["status"] for s in fake.sessions] == ["In Progress"]
     fake.edit(TASK, status="Completed")
     dispatcher.prune_receipts()
     assert not worker.exists() and not receipt.exists()
+    assert [s["status"] for s in fake.sessions] == ["Completed"]  # the registry follows
 
 
 def test_automatic_delivery_settles_after_the_agent_starts_the_task(tmp_path):

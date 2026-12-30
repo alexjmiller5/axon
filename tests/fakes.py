@@ -114,7 +114,7 @@ class FakeHub:
             assert body["table"] == "agent_sessions" and all(
                 "updated_at" in r for r in body["rows"]
             )
-            self.sessions += body["rows"]
+            self.sessions += [{"hub_at": stamp(), **r} for r in body["rows"]]
             ids = [r["id"] for r in body["rows"]]
             return httpx.Response(200, json={"inserted": ids, "existing": [], "rejected": []})
         return httpx.Response(404)
@@ -143,10 +143,12 @@ class FakeHub:
         return httpx.Response(200, json=common)
 
     def pull(self, body):
-        assert body["table"] in ("tasks", "agents") and 1 <= body["limit"] <= 200
+        assert body["table"] in ("tasks", "agents", "agent_sessions") and 1 <= body["limit"] <= 200
         if body["table"] == "agents" and self.agents_status != 200:
             return httpx.Response(self.agents_status, json={"error": "x"})
-        source = self.agents if body["table"] == "agents" else self.rows.values()
+        source = {"agents": self.agents, "agent_sessions": self.sessions}.get(
+            body["table"], self.rows.values()
+        )
         rows = sorted(source, key=lambda r: r["id"])
         rows = [r for r in rows if all(r.get(k) == v for k, v in body.get("where", {}).items())]
         rows = [r for r in rows if r["id"] > body.get("after", "")][: body["limit"]]
@@ -155,6 +157,14 @@ class FakeHub:
         return httpx.Response(200, json={"rows": out, "next_cursor": cursor})
 
     def patch(self, body):
+        if body["table"] == "agent_sessions":
+            assert set(body["values"]) <= {"status"}, body["values"]
+            row = next(r for r in self.sessions if r["id"] == body["id"])
+            revision = body["expected_revision"]
+            if (row["updated_at"], row["hub_at"]) != (revision["updated_at"], revision["hub_at"]):
+                return httpx.Response(409, json={"error": "revision_conflict"})
+            row.update(body["values"])
+            return httpx.Response(200, json={"id": row["id"], "revision": {}})
         assert set(body["values"]) <= {"dispatch", "notes", "due_date"}, body["values"]
         row, revision = self.rows.get(body["id"]), body["expected_revision"]
         if self.conflicts:

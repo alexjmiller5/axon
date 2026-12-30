@@ -179,7 +179,8 @@ checks, stream access and reviewed candidate floor are verified.
 
 Each launched session is recorded as a row of the hub's `agent_sessions` table:
 the harness's own conversation ID as the row ID, the task, agent, model, host,
-launch folder and Rex block. A failed registry write never fails the launch.
+launch folder and Rex block. Once the task is Completed or Canceled the row is
+marked Completed. A failed registry write never fails the launch.
 
 ## Routing a message to a task
 
