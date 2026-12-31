@@ -286,7 +286,7 @@ class RexCodex:
     def ready(self, name):
         worker = self.get(name)
         if worker.get("reused"):
-            return  # Agent Wake holds the message for a busy tab and reopens a closed one.
+            return  # Its sender holds the message for a busy tab; delivery reopens a closed one.
         if worker.get("kind") == "claude" and not worker.get("launched"):
             if not Path(worker["cwd"]).is_dir():
                 raise BackendError("not_ready", "The launch directory is unavailable")

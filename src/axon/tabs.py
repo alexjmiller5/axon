@@ -484,7 +484,7 @@ def rex_wait_lifecycle(action, identity, block, *, remote_pid=None):
         if not parked and action in ("start", "close"):
             return
         waiting = waiting_kinds(identity)
-        review = bool({"review", "verdict"} & set(waiting))  # "verdict": Agent Wake's name for it
+        review = "review" in waiting
         if waiting and parked and parked.get("review", False) == review:
             if not parked.get("pid") and action != "close":
                 pid = rex_hook_pid(block, identity[0])

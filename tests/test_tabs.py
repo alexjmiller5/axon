@@ -150,13 +150,18 @@ def rex(monkeypatch):
 
 
 def test_a_review_parks_the_tab_once_and_done_returns_it(rex):
-    rex.arm("verdict")
+    rex.arm("review")
     assert rex.current == rex.review
     for action in ("stop", "start", "stop"):
         rex.hook(action, rex.block)
     assert len(rex.moves) == 1
     rex.change()
     assert rex.moves == [(rex.origin, rex.review), (rex.review, rex.origin)]
+
+
+def test_only_the_kind_review_parks_in_the_review_session(rex):
+    rex.arm("verdict")
+    assert rex.current == rex.pending
 
 
 def test_failed_park_retries_at_stop(rex):
@@ -177,7 +182,7 @@ def test_a_failed_tab_update_warns_and_exits_1(rex, monkeypatch, capsys):
 
 
 def test_messages_during_review_do_not_move_tab(rex):
-    rex.waits("verdict")
+    rex.waits("review")
     rex.lifecycle("stop")
     for _ in range(2):
         rex.lifecycle("start")
@@ -253,9 +258,9 @@ def test_manual_move_is_respected(rex):
 
 def test_review_takes_priority_then_restores_remaining_wait_and_origin(rex):
     rex.arm("cmd")
-    rex.arm("cmd", "verdict")
-    rex.arm("cmd", "verdict")  # a second review
-    rex.change("cmd", "verdict")  # one review cancelled
+    rex.arm("cmd", "review")
+    rex.arm("cmd", "review")  # a second review
+    rex.change("cmd", "review")  # one review cancelled
     assert rex.current == rex.review
     rex.change("cmd")
     assert rex.current == rex.pending
@@ -272,7 +277,7 @@ def test_failed_switch_keeps_original_return_session(rex):
     rex.arm("cmd")
     rex.fail_move = True
     with pytest.raises(OSError):
-        rex.arm("verdict")
+        rex.arm("review")
     rex.fail_move = False
     rex.lifecycle("stop")
     assert rex.current == rex.review
@@ -283,7 +288,7 @@ def test_failed_switch_keeps_original_return_session(rex):
 def test_the_worker_routes_an_existing_review_without_a_prompt(rex):
     rex.arm("cmd")
     rex.verified = False
-    rex.change("verdict")
+    rex.change("review")
     assert rex.current == rex.review
     rex.change()
     assert rex.current == rex.origin
@@ -336,14 +341,14 @@ def test_waiting_takes_kinds_or_clear_and_keeps_when_it_started(rex, monkeypatch
     monkeypatch.setattr(tabs.time, "time", lambda: 1000)
     assert cli(["waiting", *rex.identity, "--kind", "cmd", "--keep-open"]) == 0
     monkeypatch.setattr(tabs.time, "time", lambda: 2000)
-    assert cli(["waiting", *rex.identity, "--kind", "verdict", "--kind", "cmd"]) == 0
+    assert cli(["waiting", *rex.identity, "--kind", "review", "--kind", "cmd"]) == 0
     assert tabs.read_record(tabs.record("waiting", *rex.identity)) == {
         "agent": "codex",
         "session": rex.identity[1],
-        "kinds": ["cmd", "verdict"],
+        "kinds": ["cmd", "review"],
         "keep_open": False,
         "since": 1000,
-        "sources": {"default": {"kinds": ["cmd", "verdict"], "keep_open": False}},
+        "sources": {"default": {"kinds": ["cmd", "review"], "keep_open": False}},
     }
     assert cli(["waiting", *rex.identity, "--clear"]) == 0
     assert tabs.waiting_kinds(rex.identity) == set()

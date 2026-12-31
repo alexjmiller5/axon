@@ -1,11 +1,14 @@
 # home-manager module: settings for Axon's tab commands (deliver, waiting,
 # rex-hook), read from ~/.config/axon/tabs.json. On a Mac without the Axon
 # daemon, `standalone` also installs the command and closes waiting tabs.
+# `helpers` installs the Rex tab helpers and agent hooks on any Mac.
 self:
 { config, lib, pkgs, ... }:
 
 let
   cfg = config.programs.axon-tabs;
+  # One wrapper per command: the package's other programs belong to other modules.
+  wrap = name: pkgs.writeShellScriptBin name ''exec ${lib.getExe' cfg.package name} "$@"'';
 in
 {
   options.programs.axon-tabs = {
@@ -31,6 +34,22 @@ in
       default = false;
       description = "This Mac runs no Axon daemon: install `axon` and close waiting tabs from a launchd job.";
     };
+    helpers = lib.mkOption {
+      type = lib.types.bool;
+      default = false;
+      description = ''
+        Install `rex-tab-title`, `rex-close` and the agent hooks
+        `axon-rex-session-start` and `axon-rex-title-stop`, and title Rex tabs
+        after the running command in interactive zsh.
+      '';
+    };
+    piExtension = lib.mkOption {
+      type = lib.types.str;
+      readOnly = true;
+      default = "${cfg.package}/share/axon/pi/axon.ts";
+      defaultText = lib.literalExpression ''"''${cfg.package}/share/axon/pi/axon.ts"'';
+      description = "Path of the Pi extension, for the module that links Pi's extensions.";
+    };
     path = lib.mkOption {
       type = lib.types.str;
       default = "/etc/profiles/per-user/${config.home.username}/bin:/run/current-system/sw/bin:/usr/bin:/bin";
@@ -45,9 +64,12 @@ in
 
   config = lib.mkIf cfg.enable (lib.mkMerge [
     { xdg.configFile."axon/tabs.json".text = builtins.toJSON cfg.settings; }
+    (lib.mkIf cfg.helpers {
+      home.packages = map wrap [ "rex-tab-title" "rex-close" "axon-rex-session-start" "axon-rex-title-stop" ];
+      programs.zsh.initContent = "source ${cfg.package}/share/axon/rex-title.zsh";
+    })
     (lib.mkIf cfg.standalone {
-      # Only the axon command: the package's other programs belong to other modules.
-      home.packages = [ (pkgs.writeShellScriptBin "axon" ''exec ${lib.getExe' cfg.package "axon"} "$@"'') ];
+      home.packages = [ (wrap "axon") ];
       launchd.agents.axon-tabs = {
         enable = true;
         config = {

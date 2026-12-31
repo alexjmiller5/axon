@@ -45,6 +45,18 @@ agent choice, install and service setup.
   on every turn, so it never imports the rest of the package. State is
   `<state>/rex`. Axon never reads another tool's state or calls back into its
   callers.
+- `scripts/` and `pi/axon.ts` - what an agent session in a Rex pane runs:
+  `rex-tab-title`, `rex-close`, the hooks `axon-rex-session-start` and
+  `axon-rex-title-stop`, the zsh tab titler and the Pi extension (inbox,
+  turn hooks, tab naming; approval dialogs arrive on `axon:approval`). Plain
+  standard-library scripts packaged by `nix/helpers.nix` and joined into the
+  default package; their tests are `tests/test_rex_*.py`, `tests/rex-*.sh`
+  (run by `tests/test_rex_hooks.py`) and `pi/axon.test.ts`. The inbox directory
+  `/tmp/pi-wake-*` is `PI_INBOXES` in `tabs.py`: change both together.
+- `nix/tabs.nix` - `programs.axon-tabs`: the tab settings file, `standalone`
+  (the `axon` command and the close pass without the daemon), `helpers` (one
+  wrapper per helper command plus the zsh integration) and the read-only
+  `piExtension` path.
 - `src/axon/cli.py` - the `axon` entry point; hands the tab commands to
   `tabs.py` and imports `main.py` only for the others.
 - `src/axon/accounts.py` - `agent-account`: the account list, per-account
@@ -138,7 +150,7 @@ Rex, quota-axi and the agents are the user's own installs on the same Mac.
 ## Development
 
 uv + pytest + Ruff, venv and bytecode outside the iCloud checkout (justfile).
-`just test` (fake hub via `httpx.MockTransport`, scripted fake backend in `tests/fakes.py`),
+`just test` (fake hub via `httpx.MockTransport`, scripted fake backend in `tests/fakes.py`, then `bun test pi`),
 `just check` (Ruff + `nix flake check`), `nix build`. TDD; mutation-test new
 branches. Deploy = push, then bump the flake input in the consumer's nix-config
 and rebuild that Mac; verify `launchctl list com.alexmiller.axon` and

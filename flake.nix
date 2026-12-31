@@ -50,7 +50,14 @@
       # bundled: they must be the user's own installs (the running Rex server's
       # client, the agents' quota), found on the daemon's PATH.
       packages = forAllSystems (pkgs: rec {
-        axon = (mkPythonSet pkgs).mkVirtualEnv "axon-env" workspace.deps.default;
+        axon = pkgs.symlinkJoin {
+          name = "axon";
+          paths = [
+            ((mkPythonSet pkgs).mkVirtualEnv "axon-env" workspace.deps.default)
+            (pkgs.callPackage ./nix/helpers.nix { })
+          ];
+          meta.mainProgram = "axon";
+        };
         default = axon;
       });
 
@@ -63,6 +70,42 @@
           ${self.packages.${pkgs.stdenv.hostPlatform.system}.default}/bin/axon --help
           touch $out
         '';
+        # The tabs module with every switch on, against stand-in home-manager
+        # options: one wrapper per command, and each wrapper runs.
+        tabs-module =
+          let
+            stub = type: default: lib.mkOption { inherit type default; };
+            config = (lib.evalModules {
+              specialArgs = { inherit pkgs; };
+              modules = [
+                self.homeModules.tabs
+                {
+                  options = with lib.types; {
+                    home.username = stub str "user";
+                    home.homeDirectory = stub str "/Users/user";
+                    home.packages = stub (listOf package) [ ];
+                    xdg.configFile = stub (attrsOf anything) { };
+                    launchd.agents = stub (attrsOf anything) { };
+                    programs.zsh.initContent = stub lines "";
+                  };
+                  config.programs.axon-tabs = { enable = true; standalone = true; helpers = true; };
+                }
+              ];
+            }).config;
+            names = "axon axon-rex-session-start axon-rex-title-stop rex-close rex-tab-title";
+          in
+          pkgs.runCommand "axon-tabs-module" { nativeBuildInputs = [ pkgs.zsh ]; } ''
+            export PATH=${lib.makeBinPath config.home.packages}:$PATH
+            test "$(ls ${lib.concatMapStringsSep " " (p: "${p}/bin") config.home.packages} | grep -v : | sort | xargs)" = "${names}"
+            axon --help >/dev/null
+            rex-tab-title --help >/dev/null
+            rex-close --help >/dev/null
+            test -z "$(echo '{}' | axon-rex-session-start claude)"
+            test -z "$(echo '{}' | axon-rex-title-stop)"
+            zsh -n ${pkgs.writeText "zshrc" config.programs.zsh.initContent}
+            test -f ${config.programs.axon-tabs.piExtension}
+            touch $out
+          '';
       });
 
       devShells = forAllSystems (pkgs: {

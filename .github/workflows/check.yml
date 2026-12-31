@@ -12,3 +12,5 @@ jobs:
       - uses: astral-sh/setup-uv@v6
       - run: uv run ruff check . && uv run ruff format --check .
       - run: uv run pytest -q
+      - uses: oven-sh/setup-bun@v2
+      - run: bun test pi

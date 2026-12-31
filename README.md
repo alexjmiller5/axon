@@ -61,7 +61,7 @@ signed out; credentials are app-owned.
 
 Codex shell tools execute in the app-server environment. The initial task
 prompt carries the exact Rex block ID for operations that require its pane.
-When the optional `rex-tab-title` helper is on the service PATH, Dispatch asks it
+When the `rex-tab-title` helper is on the service PATH, Dispatch asks it
 to restore the conversation title and includes naming instructions only for
 an unnamed tab. Manual names take precedence. Helper failures do not block delivery.
 
@@ -282,6 +282,37 @@ wins. The home-manager module `homeModules.tabs` writes that file. On a Mac
 without the daemon its `standalone` option installs `axon` and runs `axon sweep`
 once a minute, the same close pass the daemon makes.
 
+### Rex tab helpers and agent hooks
+
+The package also ships the helpers an agent session in a Rex pane uses:
+
+| Command | Does |
+| --- | --- |
+| `rex-tab-title [--block ID] task 'Two Words' --resume-id ID` | names an exact Rex tab and keeps manual names |
+| `rex-close register\|close --agent claude\|codex\|pi` | proves the conversation owns its Rex block before closing it |
+| `axon-rex-session-start claude\|codex` | `SessionStart` hook: registers the block's owner and asks the agent to title an unnamed tab |
+| `axon-rex-title-stop [prompt]` | Claude `Stop` hook (blocks the first stop of an unnamed tab) and, with `prompt`, `UserPromptSubmit` hook (reminds the agent to name it) |
+
+Hook registrations for a Rex pane:
+
+| Event | Claude | Codex |
+| --- | --- | --- |
+| `SessionStart` | `axon-rex-session-start claude` | `axon-rex-session-start codex` |
+| `UserPromptSubmit` | `axon rex-hook claude start`, `axon-rex-title-stop prompt` | `axon rex-hook codex start` |
+| `Stop` | `axon rex-hook claude stop`, `axon-rex-title-stop` | `axon rex-hook codex stop` |
+
+Pi loads `share/axon/pi/axon.ts` from the package as an extension. It opens the
+session's inbox, registers it with `axon register-pi`, calls the turn hooks and
+`rex-close register`, and asks for a tab title. Another extension reports an
+open approval dialog with `pi.events.emit("axon:approval", 1)` and `-1` when it
+closes; the inbox answers busy meanwhile.
+
+`homeModules.tabs` installs all of this with `programs.axon-tabs.helpers = true`:
+one wrapper per command, so it sits beside the daemon's `axon` and
+`agent-account` on any Mac, plus the zsh integration that titles a Rex tab after
+the running command. The read-only option `programs.axon-tabs.piExtension` is
+the extension's store path for whatever links Pi's extensions.
+
 ### A task that requires a Pi agent
 
 When a Requested task's `agent_id` names an agent whose harness is Pi, Axon
@@ -391,7 +422,7 @@ profiles). Claude quota needs quota-axi's one-time Keychain grant
 
 Axon can create a requested task when a condition changes or an
 event occurs. The existing dispatch consumer opens the agent and records
-acceptance. Use Agent Wake for conditions an existing conversation is waiting on.
+acceptance.
 
 On macOS, declare rules in the app's nix-darwin module:
 

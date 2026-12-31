@@ -16,6 +16,7 @@ run:
 
 test:
     uv run pytest
+    bun test pi
 
 # All static analysis (read-only, CI-safe)
 check:
