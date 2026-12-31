@@ -38,9 +38,9 @@ agent choice, install and service setup.
   and never replayed.
 - `src/axon/tabs.py` - text into an existing conversation and its Rex tab:
   `deliver` (one attempt; exit 0 delivered, 75 busy and nothing sent, 4 cannot
-  be resumed here, 1 uncertain), `waiting` (what a conversation waits on, which
-  parks or returns its tab), `rex-hook` (turn records and parking) and
-  `register-pi`. `close_parked` closes waiting Claude tabs from the watch loop
+  be resumed here, 1 uncertain), `waiting` (what a conversation waits on),
+  `rex-hook` (Claude turn records) and `register-pi`. Tabs are never moved.
+  `close_waiting` closes waiting Claude tabs from the watch loop
   and records where `deliver` reopens them. Standard library only: hooks run it
   on every turn, so it never imports the rest of the package. State is
   `<state>/rex`. Axon never reads another tool's state or calls back into its

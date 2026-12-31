@@ -99,3 +99,43 @@ def test_the_same_key_is_queued_once_and_odd_keys_are_refused(tmp_path, monkeypa
     assert json.loads((tmp_path / "state/routes/msg-4.json").read_text())["say"] == SAY
     assert queue(tmp_path, monkeypatch, key="../escape") == 2
     assert pending(tmp_path) == ["msg-4.json"]
+
+
+def converse(tmp_path, monkeypatch, *args):
+    monkeypatch.setenv("AXON_STATE_DIR", str(tmp_path / "state"))
+    return cli(["route", *args, "--key", "wake-1", "--say", SAY])
+
+
+def test_a_conversation_that_is_gone_hands_its_message_to_a_new_agent(tmp_path, monkeypatch):
+    (tmp_path / "state/routes").mkdir(parents=True)
+    done, older = {"status": "Completed"}, {"updated_at": "2020-01-01T00:00:00Z"}
+    fake = FakeHub(
+        [
+            {"id": "a" * 32, "agent_sessions": RESUME} | done,
+            {"id": "b" * 32, "agent_sessions": RESUME} | older,
+            {"id": TASK, "status": "In Progress", "agent_sessions": RESUME},
+            {"id": OTHER},
+        ]
+    )
+    assert converse(tmp_path, monkeypatch, "--conversation", "claude", SESSION) == 0
+    routed(tmp_path, fake, monkeypatch, deliver_exit=4)
+    assert fake.rows[TASK]["notes"].endswith(SAY) and pending(tmp_path) == []
+    assert all(fake.rows[t]["notes"] is None for t in ("a" * 32, "b" * 32, OTHER))
+
+
+def test_a_gone_conversation_without_an_open_task_drops_its_message(tmp_path, monkeypatch):
+    (tmp_path / "state/routes").mkdir(parents=True)
+    fake = FakeHub([{"id": TASK, "status": "Completed", "agent_sessions": RESUME}, {"id": OTHER}])
+    converse(tmp_path, monkeypatch, "--conversation", "claude", SESSION)
+    sent, _ = routed(tmp_path, fake, monkeypatch)
+    assert sent is None and fake.patches == [] and pending(tmp_path) == []
+
+
+def test_a_conversation_is_refused_without_a_daemon_or_a_session(tmp_path, monkeypatch):
+    assert converse(tmp_path, monkeypatch, "--conversation", "claude", SESSION) == 1
+    assert converse(tmp_path, monkeypatch, "--conversation", "claude", "") == 2
+    assert converse(tmp_path, monkeypatch) == 2
+    assert converse(tmp_path, monkeypatch, TASK, "--conversation", "claude", SESSION) == 2
+    assert not (tmp_path / "state/routes").exists()
+    routed(tmp_path, FakeHub(), monkeypatch)
+    assert converse(tmp_path, monkeypatch, "--conversation", "claude", SESSION) == 0

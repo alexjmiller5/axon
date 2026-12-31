@@ -98,14 +98,8 @@ export default function axon(pi: ExtensionAPI) {
     });
   });
 
-  pi.on("agent_start", () => {
-    spawnSync("axon", ["rex-hook", "pi", "start"], { timeout: 10000, stdio: "ignore" });
-  });
-  pi.on("agent_settled", (_event, ctx) => {
+  pi.on("agent_settled", () => {
     sending = false;
-    if (ctx.isIdle()) {
-      spawnSync("axon", ["rex-hook", "pi", "stop"], { timeout: 10000, stdio: "ignore" });
-    }
   });
 
   pi.on("session_shutdown", () => closeInbox?.());

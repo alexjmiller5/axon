@@ -306,13 +306,14 @@ class Dispatcher:
 
     def route_pending(self) -> None:
         """Messages other services queued with `axon route`, oldest first."""
-        files = sorted(
-            (self.settings.state_dir / "routes").glob("*.json"), key=lambda p: p.stat().st_mtime
-        )
+        routes = self.settings.state_dir / "routes"
+        routes.mkdir(parents=True, exist_ok=True)  # tells `axon route` that a daemon runs here
+        files = sorted(routes.glob("*.json"), key=lambda p: p.stat().st_mtime)
         for path in files:
             try:
                 request = json.loads(path.read_text())
-                done = self.route(request["task"], path.stem, request["say"])
+                task = request.get("task") or self.open_task(request["conversation"][1])
+                done = self.route(task, path.stem, request["say"])
             except (OSError, ValueError, KeyError, TypeError, subprocess.SubprocessError) as error:
                 log.warning("route held", key=path.stem, reason=type(error).__name__)
                 continue
@@ -323,11 +324,22 @@ class Dispatcher:
             elif done is None:
                 path.rename(path.with_suffix(".uncertain"))  # kept as a receipt, never replayed
 
+    def open_task(self, session: str) -> str:
+        """The open task that lists this conversation, the one touched last if several do.
+        Empty when none does."""
+        found = [
+            row
+            for status in ("In Progress", "To Do")
+            for row in self.hub.rows(TABLE, COLUMNS, {"status": status})
+            if not row["deleted_at"] and session in (row.get("agent_sessions") or "")
+        ]
+        return max(found, key=lambda row: row["updated_at"], default={"id": ""})["id"]
+
     def route(self, task: str, key: str, say: str) -> bool | None:
         """True once the message needs nothing more: its conversation has it, a new
         agent was requested for it, or its task is closed. False to try again on the
         next pass. None when a send was attempted with an unknown outcome."""
-        row = self.read(task)
+        row = self.read(task) if task else None
         if not row or row["deleted_at"] or row["status"] in ("Completed", "Canceled"):
             log.info("route dropped", key=key, task=task, reason="task closed or unknown")
             return True

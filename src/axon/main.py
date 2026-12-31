@@ -5,10 +5,11 @@ axon once     one reconciliation pass over Requested tasks, no polling
 axon due-preview  list eligible automatic tasks without launching or patching
 axon retry-failed [--apply]  preview or requeue failed handoffs that never sent a prompt
 axon prompt   print the prompt template in effect (copy it to edit)
-axon route TASK --key KEY --say TEXT   queue a message for a task's conversation
+axon route TASK|--conversation AGENT SESSION --key KEY --say TEXT
+                               queue a message for a task's conversation
 axon trigger {preview,status,run} NAME   inspect or evaluate a persistent rule
 axon deliver AGENT SESSION --say TEXT [--cwd DIR] [--id ID] [--resume]   one send attempt
-axon waiting AGENT SESSION [--kind KIND]... [--keep-open] | --clear   park or return its tab
+axon waiting AGENT SESSION [--kind KIND]... [--keep-open] | --clear   what it waits on
 axon rex-hook AGENT start|stop   turn hook of an agent in a Rex pane
 axon register-pi   save this Pi session's inbox
 """
@@ -44,7 +45,7 @@ def watch(
         if time.monotonic() >= next_close:
             next_close = time.monotonic() + 60
             try:
-                tabs.close_parked(time.time())
+                tabs.close_waiting(time.time())
             except Exception as error:  # noqa: BLE001 - tried again next minute
                 log.warning("could not close a waiting tab", error=type(error).__name__)
         try:
@@ -85,7 +86,13 @@ def watch(
 def route_cli(argv: list[str]) -> int:
     """Queue a message for a task; the running daemon delivers it. Needs no hub settings."""
     parser = argparse.ArgumentParser(prog="axon route", exit_on_error=False)
-    parser.add_argument("task")
+    parser.add_argument("task", nargs="?")
+    parser.add_argument(
+        "--conversation",
+        nargs=2,
+        metavar=("AGENT", "SESSION"),
+        help="in place of the task: the open task that lists this conversation",
+    )
     parser.add_argument("--key", required=True, help="a message with the same key is queued once")
     parser.add_argument("--say", required=True, help="text for the agent; never untrusted content")
     try:
@@ -93,14 +100,23 @@ def route_cli(argv: list[str]) -> int:
     except argparse.ArgumentError as error:
         print(f"axon route: {error}", file=sys.stderr)
         return 2
+    if bool(opts.task) == bool(opts.conversation and all(opts.conversation)):
+        print("axon route: pass a task or --conversation AGENT SESSION", file=sys.stderr)
+        return 2
     if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]{0,119}", opts.key):
         print("axon route: --key takes letters, digits, dot, dash and underscore", file=sys.stderr)
         return 2
     state = os.environ.get("AXON_STATE_DIR")
     routes = (Path(state) if state else _xdg("XDG_STATE_HOME", ".local/state")) / "routes"
+    if opts.conversation and not routes.is_dir():
+        print("axon route: no Axon daemon runs on this Mac", file=sys.stderr)
+        return 1
     routes.mkdir(parents=True, exist_ok=True)
+    request = {"task": opts.task, "say": opts.say}
+    if opts.conversation:
+        request = {"conversation": opts.conversation, "say": opts.say}
     draft = routes / f".{opts.key}.{os.getpid()}.tmp"
-    draft.write_text(json.dumps({"task": opts.task, "say": opts.say}))
+    draft.write_text(json.dumps(request))
     try:
         os.link(draft, routes / f"{opts.key}.json")  # atomic, and never replaces a queued one
         print(f"queued {opts.key}")

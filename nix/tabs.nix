@@ -24,8 +24,7 @@ in
       example = { rex_reopen_session = "Agents"; claude_command = [ "claude" ]; close_after = 900; };
       description = ''
         rex_reopen_session (Rex session a closed conversation reopens in),
-        claude_command (how Claude is started), rex_review_session and
-        rex_wait_session (where waiting tabs park), close_after (seconds a
+        claude_command (how Claude is started), close_after (seconds a
         waiting Claude tab stays open; 0 never closes).
       '';
     };

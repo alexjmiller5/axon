@@ -5,8 +5,8 @@ axon deliver AGENT SESSION --say TEXT [--cwd DIR] [--id ID] [--resume]
     75 busy and nothing was sent, 4 cannot be resumed on this Mac, 1 uncertain:
     never send again.
 axon waiting AGENT SESSION [--kind KIND]... [--keep-open] | --clear
-    What the conversation is waiting on now; its tab is parked or returned.
-axon rex-hook AGENT start|stop    turn hook of an agent running in a Rex pane
+    What the conversation is waiting on now; a Claude tab left waiting is closed.
+axon rex-hook AGENT start|stop    turn hook of an agent in a Rex pane (records Claude's turns)
 axon register-pi                  save this Pi session's verified inbox socket
 
 Standard library only: agent hooks run this on every turn.
@@ -95,10 +95,6 @@ def locked(name):
 
 def turn_path(block):
     return state() / f"turn-{block}.json"
-
-
-def waiting_kinds(identity):
-    return set((read_record(record("waiting", *identity)) or {}).get("kinds") or ())
 
 
 def pi_request(path, session, **payload):
@@ -272,7 +268,7 @@ def claude_transcript(session):
     )
 
 
-def rex_pending_session(name):
+def rex_session_named(name):
     matches = [
         row["session_id"] for row in rex_json("ls", "--json")["sessions"] if row["label"] == name
     ]
@@ -287,7 +283,7 @@ def open_tab(cwd, argv, origin=None):
     if origin and any(row["session_id"] == origin for row in rex_json("ls", "--json")["sessions"]):
         where = ["-s", origin]
     else:
-        where = ["-s", rex_pending_session(name)] if name else []
+        where = ["-s", rex_session_named(name)] if name else []
     rex_json(
         "run", *where, "-c", cwd, "--focus=false", "--keep-open", "--shell=none", "--json",
         "--", shutil.which(argv[0]) or argv[0], *argv[1:],
@@ -410,23 +406,6 @@ def attempt(agent, session, text, *, cwd=None, message_id=None, resume=False):
     return UNCERTAIN, f"Delivery outcome: {result}"
 
 
-def rex_hook_pid(block, agent):
-    foreground = (
-        rex_json("block", "call", "-s", block, "-b", block, "process").get("foreground") or {}
-    )
-    names = {"codex": {"codex"}, "claude": {"claude", "node"}, "pi": {"pi", "node", "bun"}}
-    if foreground.get("user_id") != os.getuid() or foreground.get("name") not in names[agent]:
-        return False
-    table = subprocess.check_output(["/bin/ps", "-axo", "pid=,ppid="], text=True, timeout=2)
-    parents = dict(tuple(map(int, row.split())) for row in table.splitlines())
-    pid = os.getppid()
-    while pid > 1:
-        if pid == foreground.get("pid"):
-            return pid
-        pid = parents.get(pid, 0)
-    return False
-
-
 def nested_claude():
     table = subprocess.check_output(["/bin/ps", "-axo", "pid=,ppid=,comm="], text=True, timeout=2)
     rows = {
@@ -443,7 +422,7 @@ def nested_claude():
 
 
 def remote_codex_tab(identity):
-    # App-server tools and hooks are not children of the attached Rex client.
+    # App-server tools are not children of the attached Rex client.
     agent, thread = identity
     if agent != "codex" or not re.fullmatch(r"[0-9a-f-]{36}", thread):
         return None
@@ -474,177 +453,63 @@ def remote_codex_tab(identity):
     return None
 
 
-def rex_wait_lifecycle(action, identity, block, *, remote_pid=None):
-    """Only a verified agent can park a tab. The daemon can return that same process."""
-    with locked("moves.lock") as directory:
-        path = directory / f"{block}.json"
-        parked = read_record(path)
-        if parked and parked["owner"] != list(identity):
-            return
-        if not parked and action in ("start", "close"):
-            return
-        waiting = waiting_kinds(identity)
-        review = "review" in waiting
-        if waiting and parked and parked.get("review", False) == review:
-            if not parked.get("pid") and action != "close":
-                pid = rex_hook_pid(block, identity[0])
-                if pid:
-                    write_record(path, parked | {"pid": pid})
-            return
-        if not waiting and not parked:
-            return
-
-        if action == "close" or remote_pid:
-            pid = remote_pid or parked.get("pid")
-            foreground = (
-                rex_json("block", "call", "-s", block, "-b", block, "process").get("foreground")
-                or {}
-            )
-            if not pid or foreground.get("pid") != pid:
-                return
-        else:
-            pid = rex_hook_pid(block, identity[0])
-            if not pid:
-                return
-        details = rex_json("block", "inspect", block, "-s", block, "--json")
-        current, window = details["session_id"], details["block"].get("window_id")
-        if not window or (parked and parked["window"] != window):
-            return
-        if parked and current != parked["pending"]:
-            path.unlink()
-            return
-        panes = rex_json("block", "ls", "-s", current, "--json")["blocks"]
-        if [pane["block_id"] for pane in panes if pane.get("window_id") == window] != [block]:
-            return
-        if waiting:
-            name = (
-                setting("rex_review_session") or "Review Pending"
-                if review
-                else setting("rex_wait_session") or "Wake Pending"
-            )
-            destination = rex_pending_session(name)
-            if not destination or destination == current:
-                return
-            write_record(
-                path,
-                {
-                    "owner": list(identity),
-                    "window": window,
-                    "origin": parked["origin"] if parked else current,
-                    "pending": destination,
-                    "pid": pid,
-                    "review": review,
-                    "at": parked.get("at", time.time()) if parked else time.time(),
-                },
-            )
-        else:
-            destination = parked["origin"]
-        try:
-            rex_json("window", "move", window, "-s", current, "--to", destination)
-        except (OSError, subprocess.SubprocessError):
-            # A timeout can follow a successful move. Check before allowing a retry.
-            if (
-                waiting
-                and rex_json("block", "inspect", block, "-s", block, "--json")["session_id"]
-                == current
-            ):
-                if parked:
-                    write_record(path, parked)
-                else:
-                    path.unlink()
-            raise
-        if not waiting:
-            path.unlink()
-
-
-def close_parked(now):
+def close_waiting(now):
     """Close each Claude tab that has waited long enough; `deliver` reopens the conversation.
 
-    shortcut: Claude only, Codex and Pi tabs stay parked; add them once their reopen is proven."""
+    shortcut: Claude only, Codex and Pi tabs stay open; add them once their reopen is proven."""
     limit = setting("close_after")
     limit = 900 if limit in (None, "") else float(limit)
     if limit <= 0:
         return
-    with locked("moves.lock") as directory:
-        for path in directory.glob("block:*.json"):
-            parked = read_record(path) or {}
-            owner = tuple(parked.get("owner") or ())
-            if len(owner) != 2 or owner[0] != "claude":
-                continue
-            if "at" not in parked:
-                write_record(path, parked | {"at": now})
-                continue
-            if now - parked["at"] < limit:
-                continue
-            waiting = read_record(record("waiting", *owner)) or {}
-            if not waiting.get("kinds") or waiting.get("keep_open"):
-                continue
-            session = claude_session(owner[1])
-            turn = rex_claude_idle(path.stem, owner[1])
-            if (
-                not session
-                or session["background"]
-                or isinstance(turn, str)
-                or now - turn.get("at", 0) < limit
-            ):
-                continue  # also: a reply the user just got stays on screen for the full wait
-            write_record(
-                record("closed", *owner), {"cwd": session["cwd"], "session": parked["origin"]}
-            )
-            rex_json("block", "close", path.stem)
-            path.unlink(missing_ok=True)
+    for path in state().glob("waiting-*.json"):
+        waiting = read_record(path) or {}
+        if (
+            waiting.get("agent") != "claude"
+            or waiting.get("keep_open")
+            or now - waiting["since"] < limit
+        ):
+            continue
+        identity = ("claude", waiting["session"])
+        session = claude_session(identity[1])
+        if not session or session["background"]:
+            continue
+        block = claude_pane(identity[1])
+        turn = rex_claude_idle(block, identity[1]) if block else "pane-gone"
+        if isinstance(turn, str) or now - turn.get("at", 0) < limit:
+            continue  # also: a reply the user just got stays on screen for the full wait
+        details = rex_json("block", "inspect", block, "-s", block, "--json")
+        origin, window = details["session_id"], details["block"].get("window_id")
+        panes = rex_json("block", "ls", "-s", origin, "--json")["blocks"]
+        if [pane["block_id"] for pane in panes if pane.get("window_id") == window] != [block]:
+            continue  # the user split this tab
+        write_record(record("closed", *identity), {"cwd": session["cwd"], "session": origin})
+        rex_json("block", "close", block)
 
 
 def waiting_changed(identity, kinds, keep_open=False, source="default"):
-    """Save what one source says the conversation waits on now, then park or return its tab.
-    An empty `kinds` clears that source; the tab follows what all sources together wait on.
-    REX_BLOCK names the caller's own pane, when it has one."""
+    """Save what one source says the conversation waits on now. An empty `kinds` clears that
+    source; the conversation waits while any source does."""
     path = record("waiting", *identity)
     old = read_record(path) or {}
-    sources = old.get("sources") or (
-        {"default": {"kinds": old["kinds"], "keep_open": bool(old.get("keep_open"))}}
-        if old.get("kinds")
-        else {}
-    )
+    sources = old.get("sources") or {}
     if kinds:
         sources[source] = {"kinds": sorted(set(kinds)), "keep_open": keep_open}
     else:
         sources.pop(source, None)
-    kinds = sorted({kind for entry in sources.values() for kind in entry["kinds"]})
-    if kinds:
-        write_record(
-            path,
-            {
-                "agent": identity[0],
-                "session": identity[1],
-                "kinds": kinds,
-                "keep_open": any(entry["keep_open"] for entry in sources.values()),
-                "since": old.get("since") or time.time(),
-                "sources": sources,
-            },
-        )
-    else:
+    if not sources:
         path.unlink(missing_ok=True)
-    block = os.environ.get("REX_BLOCK", "")
-    if kinds and re.fullmatch(REX_BLOCK_ID, block):
-        return rex_wait_lifecycle("arm", identity, block)
-    parked = [
-        path
-        for path in state().glob("block:*.json")
-        if (read_record(path) or {}).get("owner") == list(identity)
-    ]
-    for path in parked:
-        try:
-            rex_wait_lifecycle("close", identity, path.stem)
-        except subprocess.CalledProcessError as error:
-            if f'block target "{path.stem}" not found' not in (error.stderr or ""):
-                raise
-            # The pane closed, e.g. the conversation resumed in another one.
-            path.unlink(missing_ok=True)
-    if kinds and not parked:
-        remote = remote_codex_tab(identity)
-        if remote:
-            rex_wait_lifecycle("arm", identity, remote[0], remote_pid=remote[1])
+        return
+    write_record(
+        path,
+        {
+            "agent": identity[0],
+            "session": identity[1],
+            "kinds": sorted({kind for entry in sources.values() for kind in entry["kinds"]}),
+            "keep_open": any(entry["keep_open"] for entry in sources.values()),
+            "since": old.get("since") or time.time(),
+            "sources": sources,
+        },
+    )
 
 
 def rex_claude_turn(action, session, block):
@@ -661,40 +526,20 @@ def rex_claude_turn(action, session, block):
 
 
 def rex_hook(agent, action):
+    if agent != "claude":
+        return  # only Claude's pane is typed into and closed, so only its turns are recorded
     try:
-        if agent == "pi":
-            session = os.environ.get("PI_SESSION_FILE")
-        else:
-            event = json.load(sys.stdin)
-            expected_event = {"start": "UserPromptSubmit", "stop": "Stop"}[action]
-            if event.get("hook_event_name") != expected_event or event.get("agent_id"):
-                return
-            session = event["session_id"]
-        if isinstance(session, str) and session:
-            identity = (agent, session)
-            block = os.environ.get("REX_BLOCK", "")
-            if agent == "claude" and nested_claude():
-                return  # `claude -p` run by the pane's own agent inherits REX_BLOCK.
-            if agent == "claude" and re.fullmatch(REX_BLOCK_ID, block):
-                rex_claude_turn(action, session, block)
-            if re.fullmatch(REX_BLOCK_ID, block):
-                # A conversation verified in this pane has left any other tab it parked.
-                left = [
-                    path
-                    for path in state().glob("block:*.json")
-                    if path.stem != block
-                    and (read_record(path) or {}).get("owner") == list(identity)
-                ]
-                if left and rex_hook_pid(block, agent):
-                    for path in left:
-                        path.unlink(missing_ok=True)
-                rex_wait_lifecycle(action, identity, block)
-            elif agent == "codex" and action == "stop" and waiting_kinds(identity):
-                remote = remote_codex_tab(identity)
-                if remote:
-                    rex_wait_lifecycle("arm", identity, remote[0], remote_pid=remote[1])
+        event = json.load(sys.stdin)
+        expected_event = {"start": "UserPromptSubmit", "stop": "Stop"}[action]
+        if event.get("hook_event_name") != expected_event or event.get("agent_id"):
+            return
+        session, block = event["session_id"], os.environ.get("REX_BLOCK", "")
+        if not isinstance(session, str) or not session or not re.fullmatch(REX_BLOCK_ID, block):
+            return
+        if not nested_claude():  # `claude -p` run by the pane's own agent inherits REX_BLOCK.
+            rex_claude_turn(action, session, block)
     except (AttributeError, *REX_ERRORS):
-        print("axon: could not update the Rex waiting tab", file=sys.stderr)
+        print("axon: could not record this turn", file=sys.stderr)
 
 
 def register_pi():
@@ -740,7 +585,7 @@ def main(argv):
         return 0
     if name == "sweep":
         parser.parse_args(args)
-        close_parked(time.time())
+        close_waiting(time.time())
         return 0
     if name == "register-pi":
         parser.parse_args(args)
@@ -764,7 +609,7 @@ def main(argv):
         try:
             waiting_changed((opts.agent, opts.session), opts.kind, opts.keep_open, opts.source)
         except REX_ERRORS:
-            print("axon: could not update the Rex waiting tab", file=sys.stderr)
+            print("axon: could not save what this conversation waits on", file=sys.stderr)
             return 1
         return 0
     parser.add_argument("--say", required=True)

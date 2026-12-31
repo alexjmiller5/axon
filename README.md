@@ -191,6 +191,12 @@ arrived, a watch fired) runs:
 axon route <task id> --key <unique key> --say "<text for the agent>"
 ```
 
+A caller that knows only a conversation, such as one that got exit 4 from
+`deliver`, passes `--conversation AGENT SESSION` in place of the task id. The
+message then belongs to the open task whose `agent_sessions` lists that
+conversation (the one touched last, if several do) and is dropped when no open
+task does. This form exits 1 on a Mac where no daemon runs.
+
 The command only queues the message in the state directory and needs no hub
 settings; the same key is queued once. On its next pass (at most about 30
 seconds) the daemon makes one delivery attempt (see "Conversations and Rex
@@ -216,7 +222,7 @@ every caller must see the same state directory.
 axon deliver claude|codex|pi SESSION --say TEXT [--cwd DIR] [--id ID] [--resume]
 axon waiting claude|codex|pi SESSION [--source NAME] [--kind KIND]... [--keep-open]
 axon waiting claude|codex|pi SESSION --clear
-axon rex-hook claude|codex|pi start|stop
+axon rex-hook claude start|stop
 axon whoami        # the calling conversation: AGENT SESSION CWD
 axon register-pi
 ```
@@ -254,30 +260,24 @@ current set on every change, or `--clear`. Each caller names itself with
 `--source` (default `default`) and replaces only its own set; the tab follows
 all of them together. A `deliver --id ID` that succeeds ends the wait whose
 source is `ID`, so a service that reports a wait under the id of the message
-that will answer it needs no second call. Register `axon rex-hook AGENT start`
-on the agent's turn start (`UserPromptSubmit`) and `axon rex-hook AGENT stop` on
-its turn end (`Stop`); Codex and Claude pass the hook payload on standard
-input, Pi calls them from its extension with `PI_SESSION_FILE` set. From these
-Axon manages the tab:
+that will answer it needs no second call.
 
-- A single-pane tab moves to the Rex session **Review Pending** while
-  the kind `review` is waiting, and to **Wake Pending** for other waits
-  (`AXON_REX_REVIEW_SESSION` and `AXON_REX_WAIT_SESSION` rename them). When
-  nothing is left it returns to its original session without taking focus.
-  Turn hooks retry missed moves. Split tabs and tabs moved by hand stay put.
-- A Codex app-server session without `REX_BLOCK` is matched to the single local
-  `codex --remote unix://... resume <thread>` client, verified as the pane's
-  foreground process. Missing or ambiguous clients leave tabs in place.
-- Once a minute the daemon closes each parked Claude tab that has waited
-  `AXON_CLOSE_AFTER` seconds (default 900; `0` never closes) since it was
-  parked and since its last turn ended. A tab stays open while a shell command
-  started by that Claude is running, while a turn is running or the input box
-  holds text, and when the wait was recorded with `--keep-open`. Codex and Pi
-  tabs stay parked. The next `deliver` reopens the conversation where it was.
+Register `axon rex-hook claude start` on Claude's turn start (`UserPromptSubmit`)
+and `axon rex-hook claude stop` on its turn end (`Stop`); it reads the hook
+payload on standard input and records which pane shows the conversation and
+whether it is between turns. For Codex and Pi the hook does nothing.
+
+A waiting tab stays where it is. Once a minute the daemon closes each Claude tab
+that has waited `AXON_CLOSE_AFTER` seconds (default 900; `0` never closes),
+counted from the start of the wait and from the end of its last turn. A tab stays
+open while a shell command started by that Claude is running, while a turn is
+running or the input box holds text, when it is split, and when the wait was
+recorded with `--keep-open`. Codex and Pi tabs stay open. The next `deliver`
+reopens the conversation in the Rex session it was closed in.
 
 Each `AXON_*` setting named above can also be a key of
 `$XDG_CONFIG_HOME/axon/tabs.json` (`rex_reopen_session`, `claude_command` as a
-list, `rex_review_session`, `rex_wait_session`, `close_after`); the environment
+list, `close_after`); the environment
 wins. The home-manager module `homeModules.tabs` writes that file. On a Mac
 without the daemon its `standalone` option installs `axon` and runs `axon sweep`
 once a minute, the same close pass the daemon makes.
@@ -298,11 +298,11 @@ Hook registrations for a Rex pane:
 | Event | Claude | Codex |
 | --- | --- | --- |
 | `SessionStart` | `axon-rex-session-start claude` | `axon-rex-session-start codex` |
-| `UserPromptSubmit` | `axon rex-hook claude start`, `axon-rex-title-stop prompt` | `axon rex-hook codex start` |
-| `Stop` | `axon rex-hook claude stop`, `axon-rex-title-stop` | `axon rex-hook codex stop` |
+| `UserPromptSubmit` | `axon rex-hook claude start`, `axon-rex-title-stop prompt` | |
+| `Stop` | `axon rex-hook claude stop`, `axon-rex-title-stop` | |
 
 Pi loads `share/axon/pi/axon.ts` from the package as an extension. It opens the
-session's inbox, registers it with `axon register-pi`, calls the turn hooks and
+session's inbox, registers it with `axon register-pi`, calls
 `rex-close register`, and asks for a tab title. Another extension reports an
 open approval dialog with `pi.events.emit("axon:approval", 1)` and `-1` when it
 closes; the inbox answers busy meanwhile.
