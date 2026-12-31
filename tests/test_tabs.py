@@ -924,7 +924,13 @@ def test_sweep_runs_the_close_pass_once(monkeypatch):
 
 def test_whoami_prints_the_calling_conversation_as_deliver_takes_it(monkeypatch, capsys, tmp_path):
     monkeypatch.chdir(tmp_path)
-    for name in ("AGENT_SHELL", "AGENT_OP_SESSION", "CODEX_THREAD_ID", "PI_SESSION_FILE"):
+    for name in (
+        "AGENT_SHELL",
+        "AGENT_OP_SESSION",
+        "CODEX_THREAD_ID",
+        "PI_SESSION_FILE",
+        "CLAUDE_PID",
+    ):
         monkeypatch.delenv(name, raising=False)
     assert cli(["whoami"]) == 1
     monkeypatch.setenv("AGENT_SHELL", "claude")
@@ -934,6 +940,22 @@ def test_whoami_prints_the_calling_conversation_as_deliver_takes_it(monkeypatch,
     assert capsys.readouterr().out == f"claude {SESSION} {os.getcwd()}\n"
     monkeypatch.setenv("AGENT_SHELL", "codex")
     assert cli(["whoami"]) == 0 and capsys.readouterr().out.startswith("codex not-this /")
+
+
+def test_whoami_names_where_claude_started_not_where_its_shell_moved(monkeypatch, capsys, tmp_path):
+    started = tmp_path / "started"
+    started.mkdir()
+    claude = subprocess.Popen(["sleep", "30"], cwd=started)
+    try:
+        monkeypatch.chdir(tmp_path)
+        monkeypatch.setenv("AGENT_SHELL", "claude")
+        monkeypatch.setenv("AGENT_OP_SESSION", f"claude-{SESSION}")
+        monkeypatch.setenv("CLAUDE_PID", str(claude.pid))
+        assert cli(["whoami"]) == 0
+        assert capsys.readouterr().out == f"claude {SESSION} {os.path.realpath(started)}\n"
+    finally:
+        claude.kill()
+        claude.wait()
 
 
 def test_each_source_reports_its_own_wait_and_a_delivery_ends_the_one_it_answers(monkeypatch):

@@ -705,6 +705,22 @@ def register_pi():
     write_record(record("pi", "pi", session), {"session": session, "socket": path})
 
 
+def launch_dir():
+    """Where the conversation started: Claude resumes only from there, and its shells move around."""
+    pid = os.environ.get("CLAUDE_PID", "") if os.environ.get("AGENT_SHELL") == "claude" else ""
+    if pid.isdigit():
+        found = subprocess.run(
+            ["/usr/sbin/lsof", "-a", "-p", pid, "-d", "cwd", "-Fn"],
+            check=False,
+            capture_output=True,
+            text=True,
+        ).stdout
+        for line in found.splitlines():
+            if line.startswith("n/"):
+                return line[1:]
+    return os.getcwd()
+
+
 def main(argv):
     name, *args = argv
     parser = argparse.ArgumentParser(prog=f"axon {name}")
@@ -720,7 +736,7 @@ def main(argv):
         if not session:
             print("axon: not inside an agent conversation", file=sys.stderr)
             return 1
-        print(shell, session, os.getcwd())
+        print(shell, session, launch_dir())
         return 0
     if name == "sweep":
         parser.parse_args(args)
