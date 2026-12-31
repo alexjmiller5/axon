@@ -914,3 +914,17 @@ def test_sweep_runs_the_close_pass_once(monkeypatch):
     seen = []
     monkeypatch.setattr(tabs, "close_parked", seen.append)
     assert cli(["sweep"]) == 0 and len(seen) == 1
+
+
+def test_whoami_prints_the_calling_conversation_as_deliver_takes_it(monkeypatch, capsys, tmp_path):
+    monkeypatch.chdir(tmp_path)
+    for name in ("AGENT_SHELL", "AGENT_OP_SESSION", "CODEX_THREAD_ID", "PI_SESSION_FILE"):
+        monkeypatch.delenv(name, raising=False)
+    assert cli(["whoami"]) == 1
+    monkeypatch.setenv("AGENT_SHELL", "claude")
+    monkeypatch.setenv("AGENT_OP_SESSION", f"claude-{SESSION}")
+    monkeypatch.setenv("CODEX_THREAD_ID", "not-this")
+    assert cli(["whoami"]) == 0
+    assert capsys.readouterr().out == f"claude {SESSION} {os.getcwd()}\n"
+    monkeypatch.setenv("AGENT_SHELL", "codex")
+    assert cli(["whoami"]) == 0 and capsys.readouterr().out.startswith("codex not-this /")

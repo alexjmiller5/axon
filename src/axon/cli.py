@@ -2,7 +2,7 @@
 
 import sys
 
-TAB_COMMANDS = ("deliver", "waiting", "rex-hook", "register-pi", "sweep")
+TAB_COMMANDS = ("deliver", "waiting", "rex-hook", "register-pi", "sweep", "whoami")
 
 
 def cli(argv: list[str] | None = None) -> int:

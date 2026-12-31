@@ -684,6 +684,20 @@ def register_pi():
 def main(argv):
     name, *args = argv
     parser = argparse.ArgumentParser(prog=f"axon {name}")
+    if name == "whoami":
+        # The calling conversation as `deliver` takes it, for a service to store as a reply-to.
+        parser.parse_args(args)
+        env, shell = os.environ, os.environ.get("AGENT_SHELL")
+        session = {
+            "claude": env.get("AGENT_OP_SESSION", "").removeprefix("claude-"),
+            "codex": env.get("CODEX_THREAD_ID"),
+            "pi": env.get("PI_SESSION_FILE"),
+        }.get(shell)
+        if not session:
+            print("axon: not inside an agent conversation", file=sys.stderr)
+            return 1
+        print(shell, session, os.getcwd())
+        return 0
     if name == "sweep":
         parser.parse_args(args)
         close_parked(time.time())

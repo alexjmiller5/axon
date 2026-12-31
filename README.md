@@ -217,6 +217,7 @@ axon deliver claude|codex|pi SESSION --say TEXT [--cwd DIR] [--id ID] [--resume]
 axon waiting claude|codex|pi SESSION [--kind KIND]... [--keep-open]
 axon waiting claude|codex|pi SESSION --clear
 axon rex-hook claude|codex|pi start|stop
+axon whoami        # the calling conversation: AGENT SESSION CWD
 axon register-pi
 ```
 
