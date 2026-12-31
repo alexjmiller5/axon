@@ -339,7 +339,19 @@ def close_pi_tab(pid):
 
 
 def deliver(agent, session, text, *, cwd=None, message_id=None, resume=False):
-    """One synchronous attempt to put `text` into that exact conversation: (exit code, reason)."""
+    """One synchronous attempt to put `text` into that exact conversation: (exit code, reason).
+    A delivery whose id is the source of a wait (`waiting --source ID`) ends that wait."""
+    code, reason = attempt(agent, session, text, cwd=cwd, message_id=message_id, resume=resume)
+    waiting = read_record(record("waiting", agent, session)) or {}
+    if code == DELIVERED and message_id in (waiting.get("sources") or {}):
+        try:
+            waiting_changed((agent, session), [], source=message_id)
+        except REX_ERRORS:
+            pass  # the message is in; the tab is put right at the conversation's next turn
+    return code, reason
+
+
+def attempt(agent, session, text, *, cwd=None, message_id=None, resume=False):
     if agent == "pi":
         inbox = read_record(record("pi", agent, session))
         if not inbox:
@@ -472,7 +484,7 @@ def rex_wait_lifecycle(action, identity, block, *, remote_pid=None):
         if not parked and action in ("start", "close"):
             return
         waiting = waiting_kinds(identity)
-        review = "verdict" in waiting
+        review = bool({"review", "verdict"} & set(waiting))  # "verdict": Agent Wake's name for it
         if waiting and parked and parked.get("review", False) == review:
             if not parked.get("pid") and action != "close":
                 pid = rex_hook_pid(block, identity[0])
@@ -506,9 +518,9 @@ def rex_wait_lifecycle(action, identity, block, *, remote_pid=None):
             return
         if waiting:
             name = (
-                setting("rex_review_session") or "Verdict Review Pending"
+                setting("rex_review_session") or "Review Pending"
                 if review
-                else setting("rex_wait_session") or "Agent Wake Pending"
+                else setting("rex_wait_session") or "Wake Pending"
             )
             destination = rex_pending_session(name)
             if not destination or destination == current:
@@ -583,20 +595,32 @@ def close_parked(now):
             path.unlink(missing_ok=True)
 
 
-def waiting_changed(identity, kinds, keep_open=False):
-    """Save what the conversation waits on now, then park or return its tab. An empty
-    `kinds` clears it. REX_BLOCK names the caller's own pane, when it has one."""
+def waiting_changed(identity, kinds, keep_open=False, source="default"):
+    """Save what one source says the conversation waits on now, then park or return its tab.
+    An empty `kinds` clears that source; the tab follows what all sources together wait on.
+    REX_BLOCK names the caller's own pane, when it has one."""
     path = record("waiting", *identity)
+    old = read_record(path) or {}
+    sources = old.get("sources") or (
+        {"default": {"kinds": old["kinds"], "keep_open": bool(old.get("keep_open"))}}
+        if old.get("kinds")
+        else {}
+    )
     if kinds:
-        since = (read_record(path) or {}).get("since") or time.time()
+        sources[source] = {"kinds": sorted(set(kinds)), "keep_open": keep_open}
+    else:
+        sources.pop(source, None)
+    kinds = sorted({kind for entry in sources.values() for kind in entry["kinds"]})
+    if kinds:
         write_record(
             path,
             {
                 "agent": identity[0],
                 "session": identity[1],
-                "kinds": sorted(set(kinds)),
-                "keep_open": keep_open,
-                "since": since,
+                "kinds": kinds,
+                "keep_open": any(entry["keep_open"] for entry in sources.values()),
+                "since": old.get("since") or time.time(),
+                "sources": sources,
             },
         )
     else:
@@ -715,13 +739,14 @@ def main(argv):
     parser.add_argument("session")
     if name == "waiting":
         parser.add_argument("--kind", action="append", default=[])
+        parser.add_argument("--source", default="default", help="who reports this wait")
         parser.add_argument("--keep-open", action="store_true")
         parser.add_argument("--clear", action="store_true")
         opts = parser.parse_args(args)
         if opts.clear == bool(opts.kind):
             parser.error("pass --kind for each thing waited on, or --clear")
         try:
-            waiting_changed((opts.agent, opts.session), opts.kind, opts.keep_open)
+            waiting_changed((opts.agent, opts.session), opts.kind, opts.keep_open, opts.source)
         except REX_ERRORS:
             print("axon: could not update the Rex waiting tab", file=sys.stderr)
             return 1

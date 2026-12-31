@@ -214,7 +214,7 @@ every caller must see the same state directory.
 
 ```sh
 axon deliver claude|codex|pi SESSION --say TEXT [--cwd DIR] [--id ID] [--resume]
-axon waiting claude|codex|pi SESSION [--kind KIND]... [--keep-open]
+axon waiting claude|codex|pi SESSION [--source NAME] [--kind KIND]... [--keep-open]
 axon waiting claude|codex|pi SESSION --clear
 axon rex-hook claude|codex|pi start|stop
 axon whoami        # the calling conversation: AGENT SESSION CWD
@@ -250,14 +250,18 @@ when it does not exit 0:
   message it already accepted.
 
 `waiting` records what a conversation is waiting on; the caller sends the full
-current set on every change, or `--clear`. Register `axon rex-hook AGENT start`
+current set on every change, or `--clear`. Each caller names itself with
+`--source` (default `default`) and replaces only its own set; the tab follows
+all of them together. A `deliver --id ID` that succeeds ends the wait whose
+source is `ID`, so a service that reports a wait under the id of the message
+that will answer it needs no second call. Register `axon rex-hook AGENT start`
 on the agent's turn start (`UserPromptSubmit`) and `axon rex-hook AGENT stop` on
 its turn end (`Stop`); Codex and Claude pass the hook payload on standard
 input, Pi calls them from its extension with `PI_SESSION_FILE` set. From these
 Axon manages the tab:
 
-- A single-pane tab moves to the Rex session **Verdict Review Pending** while
-  the kind `verdict` is waiting, and to **Agent Wake Pending** for other waits
+- A single-pane tab moves to the Rex session **Review Pending** while
+  the kind `review` is waiting, and to **Wake Pending** for other waits
   (`AXON_REX_REVIEW_SESSION` and `AXON_REX_WAIT_SESSION` rename them). When
   nothing is left it returns to its original session without taking focus.
   Turn hooks retry missed moves. Split tabs and tabs moved by hand stay put.

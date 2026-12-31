@@ -93,8 +93,8 @@ class Rex:
             case ("ls", "--json"):
                 return {
                     "sessions": [
-                        {"session_id": self.pending, "label": "Agent Wake Pending"},
-                        {"session_id": self.review, "label": "Verdict Review Pending"},
+                        {"session_id": self.pending, "label": "Wake Pending"},
+                        {"session_id": self.review, "label": "Review Pending"},
                     ]
                 }
             case ("window", "move", _, "-s", source, "--to", destination):
@@ -343,6 +343,7 @@ def test_waiting_takes_kinds_or_clear_and_keeps_when_it_started(rex, monkeypatch
         "kinds": ["cmd", "verdict"],
         "keep_open": False,
         "since": 1000,
+        "sources": {"default": {"kinds": ["cmd", "verdict"], "keep_open": False}},
     }
     assert cli(["waiting", *rex.identity, "--clear"]) == 0
     assert tabs.waiting_kinds(rex.identity) == set()
@@ -928,3 +929,23 @@ def test_whoami_prints_the_calling_conversation_as_deliver_takes_it(monkeypatch,
     assert capsys.readouterr().out == f"claude {SESSION} {os.getcwd()}\n"
     monkeypatch.setenv("AGENT_SHELL", "codex")
     assert cli(["whoami"]) == 0 and capsys.readouterr().out.startswith("codex not-this /")
+
+
+def test_each_source_reports_its_own_wait_and_a_delivery_ends_the_one_it_answers(monkeypatch):
+    who = ("claude", SESSION)
+    monkeypatch.setattr(tabs, "remote_codex_tab", lambda identity: None)
+    assert cli(["waiting", *who, "--kind", "wake", "--keep-open"]) == 0
+    assert cli(["waiting", *who, "--source", "hook-cortex-r1", "--kind", "review"]) == 0
+    saved = tabs.read_record(tabs.record("waiting", *who))
+    assert (saved["kinds"], saved["keep_open"]) == (["review", "wake"], True)
+    assert cli(["waiting", *who, "--clear"]) == 0  # the default source only
+    saved = tabs.read_record(tabs.record("waiting", *who))
+    assert (saved["kinds"], saved["keep_open"]) == (["review"], False)
+    monkeypatch.setattr(tabs, "attempt", lambda *a, **k: (75, "busy"))
+    assert tabs.deliver(*who, "x", message_id="hook-cortex-r1")[0] == 75
+    assert tabs.waiting_kinds(who) == {"review"}  # not delivered: still waiting
+    monkeypatch.setattr(tabs, "attempt", lambda *a, **k: (0, None))
+    assert tabs.deliver(*who, "x", message_id="another")[0] == 0
+    assert tabs.waiting_kinds(who) == {"review"}
+    assert tabs.deliver(*who, "x", message_id="hook-cortex-r1")[0] == 0
+    assert tabs.waiting_kinds(who) == set()
