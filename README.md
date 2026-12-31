@@ -290,11 +290,15 @@ another agent in its place and never opens a session twice.
 | open on that model | sends the prompt through its inbox |
 | open on another model | holds the task and tries again each pass |
 
+Axon learns whether a session is open by asking the inbox of every Pi running
+in a Rex tab; each answers with its state, process and model. A Pi outside Rex
+has no inbox and is not seen. A Pi whose extension cannot answer (started before
+the extension knew the question) holds the task until that tab is restarted.
+
 A running Pi cannot change models. To let Axon close such a tab while it is idle
 and reopen it, create the empty file `<state>/pi-restart/<task id>`. Axon then
-asks the session's inbox whether it is idle, closes the one Rex tab whose
-foreground process has the session open, and reopens it on the next pass once
-that process is gone. Busy, unknown or ambiguous: it holds. One prompt is sent
+closes the one Rex tab whose foreground process is that Pi and reopens the
+session on the next pass once it is gone. Busy, unknown or ambiguous: it holds. One prompt is sent
 per task and day (`<state>/pi-sent/`).
 
 ## Accounts

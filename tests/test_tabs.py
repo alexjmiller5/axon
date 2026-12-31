@@ -853,43 +853,61 @@ def test_settings_come_from_the_environment_then_the_config_file(home, monkeypat
     assert tabs.setting("close_after") == "5"
 
 
-def pi_tab(monkeypatch, replies, foregrounds):
-    closed = []
-
-    def rex_json(*args):
-        if args[:2] == ("block", "close"):
-            closed.append(args[2])
-            return {}
-        return {"foreground": foregrounds[args[3]]}
-
-    monkeypatch.setattr(tabs, "rex_json", rex_json)
+def test_pi_open_asks_every_inbox_which_has_the_session(monkeypatch, tmp_path):
+    replies = {
+        "a": "session-mismatch", "b": "gone", "c": "idle 42 deep/seek", "d": "busy 43 kimi",
+        "e": "ready", "f": None,
+    }  # fmt: skip
+    (tmp_path / "in").mkdir()
+    monkeypatch.setattr(tabs, "PI_INBOXES", str(tmp_path / "in/*"))
+    for name in replies:
+        (tmp_path / "in" / name).touch()
+    asked = []
     monkeypatch.setattr(
-        tabs.subprocess, "check_output", lambda *a, **k: "".join(f"{b}\n" for b in foregrounds)
+        tabs,
+        "pi_request",
+        lambda path, session, **k: asked.append((session, k)) or replies[Path(path).name],
     )
+    assert sorted(tabs.pi_open(PI), key=lambda f: f[0]) == [
+        (str(tmp_path / "in/c"), "idle", "42", "deep/seek"),
+        (str(tmp_path / "in/d"), "busy", "43", "kimi"),
+        (str(tmp_path / "in/e"), "unknown", None, None),  # an older extension only says ready
+        (str(tmp_path / "in/f"), "unknown", None, None),  # no answer: it may have the session
+    ]
+    assert set(map(str, asked)) == {str((PI, {"idle": True}))}
 
-    def check(path):
-        tabs.write_record(tabs.record("pi", "pi", PI), {"session": PI, "socket": path})
-        return tabs.close_idle_pi(PI, ["41", "42"])
 
-    requests, result = pi_inbox(replies, check)
-    return requests, result, closed
-
-
-def test_only_an_idle_pi_tab_that_is_provably_the_one_is_closed(monkeypatch):
+def test_only_the_one_tab_that_is_provably_that_pi_is_closed(monkeypatch):
     me = os.getuid()
-    one = {"b1": {"pid": 42, "user_id": me}, "b2": {"pid": 7, "user_id": me}}
-    assert pi_tab(monkeypatch, [b"idle\n"], one) == ([{"session": PI, "idle": True}], True, ["b1"])
-    # busy, an older extension ("ready"), two candidate tabs, another user's process, no inbox
-    assert pi_tab(monkeypatch, [b"busy\n"], one)[1:] == (False, [])
-    assert pi_tab(monkeypatch, [b"ready\n"], one)[1:] == (False, [])
-    two = {"b1": {"pid": 42, "user_id": me}, "b2": {"pid": 41, "user_id": me}}
-    assert pi_tab(monkeypatch, [b"idle\n"], two)[1:] == (False, [])
-    assert pi_tab(monkeypatch, [b"idle\n"], {"b1": {"pid": 42, "user_id": me + 1}})[1:] == (
+
+    def close(foregrounds, fail=False):
+        closed = []
+
+        def rex_json(*args):
+            if args[:2] == ("block", "close"):
+                closed.append(args[2])
+                return {}
+            if fail:
+                raise subprocess.SubprocessError
+            return {"foreground": foregrounds[args[3]]}
+
+        monkeypatch.setattr(tabs, "rex_json", rex_json)
+        monkeypatch.setattr(
+            tabs.subprocess, "check_output", lambda *a, **k: "".join(f"{b}\n" for b in foregrounds)
+        )
+        return tabs.close_pi_tab("42"), closed
+
+    assert close({"b1": {"pid": 42, "user_id": me}, "b2": {"pid": 7, "user_id": me}}) == (
+        True,
+        ["b1"],
+    )
+    assert close({"b1": {"pid": 42, "user_id": me}, "b2": {"pid": 42, "user_id": me}}) == (
         False,
         [],
     )
-    tabs.record("pi", "pi", PI).unlink()
-    assert tabs.close_idle_pi(PI, ["42"]) is False
+    assert close({"b1": {"pid": 42, "user_id": me + 1}}) == (False, [])
+    assert close({"b1": {"pid": 7, "user_id": me}, "b2": None}) == (False, [])
+    assert close({"b1": {"pid": 42, "user_id": me}}, fail=True) == (False, [])
 
 
 def test_sweep_runs_the_close_pass_once(monkeypatch):

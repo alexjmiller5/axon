@@ -14,6 +14,7 @@ Standard library only: agent hooks run this on every turn.
 
 import argparse
 import fcntl
+import glob
 import hashlib
 import json
 import os
@@ -34,6 +35,7 @@ CONVERSATION_ID = r"[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}"
 REX_BLOCK_ID = r"block:[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}"
 SGR = re.compile(r"\x1b\[([0-9;]*)m|\x1b\[[0-9;?]*[A-Za-z]")
 REX = ["rex", "--autostart=false", "--timeout=2s"]
+PI_INBOXES = "/tmp/pi-wake-*/inbox"  # where Pi's extension listens
 REX_ERRORS = (OSError, ValueError, KeyError, TypeError, subprocess.SubprocessError)
 
 
@@ -112,7 +114,7 @@ def pi_request(path, session, **payload):
             connection.sendall(json.dumps({"session": session, **payload}).encode())
             connection.shutdown(socket.SHUT_WR)
             with connection.makefile("rb") as reply:
-                return reply.readline(32).decode().strip()
+                return reply.readline(256).decode().strip()
         except (OSError, UnicodeError):
             return None
 
@@ -300,19 +302,33 @@ def reopen_claude(session, text, cwd, origin):
     open_tab(cwd, [*launcher, "--resume", session, "--", text], origin)
 
 
-def close_idle_pi(session, pids):
-    """Close the tab of an idle Pi session. False: busy, state unknown, or not provably one tab."""
-    inbox = read_record(record("pi", "pi", session))
+def pi_open(session):
+    """(inbox, state, pid, model) for each Rex Pi that has this session open.
+
+    State is idle, busy, or unknown for a Pi that cannot say (an older extension, or no answer).
+    shortcut: only Pi in a Rex tab has an inbox; a Pi started elsewhere is not seen."""
+    found = []
+    for inbox in glob.glob(PI_INBOXES):
+        reply = pi_request(inbox, session, idle=True)
+        state, _, rest = (reply or "").partition(" ")
+        pid, _, model = rest.partition(" ")
+        if state in ("idle", "busy") and pid.isdigit() and model:
+            found.append((inbox, state, pid, model))
+        elif reply not in ("gone", "session-mismatch"):
+            found.append((inbox, "unknown", None, None))
+    return found
+
+
+def close_pi_tab(pid):
+    """Close the one Rex tab whose foreground process is this Pi. False when that is not provable."""
     try:
-        if not inbox or pi_request(inbox["socket"], session, idle=True) != "idle":
-            return False
         blocks = subprocess.check_output(
             [*REX, "block", "ls", "-A", "-q", "--short=false"], text=True, timeout=3
         ).splitlines()
         mine = []
         for block in blocks:
             fg = rex_json("block", "call", "-s", block, "-b", block, "process").get("foreground")
-            if (fg or {}).get("user_id") == os.getuid() and str(fg.get("pid")) in pids:
+            if (fg or {}).get("user_id") == os.getuid() and str(fg.get("pid")) == pid:
                 mine.append(block)
         if len(mine) != 1:
             return False

@@ -645,15 +645,13 @@ class Dispatcher:
                 model,
                 self.settings.pi_command,
                 text,
+                probe=tabs.pi_open,
                 launch=tabs.open_tab,
-                send=lambda file, say: tabs.deliver(
-                    "pi", file, say, message_id=hashlib.sha256(stamp.encode()).hexdigest()[:8]
-                )[0],
-                restart=lambda file, pids: restart.exists() and tabs.close_idle_pi(file, pids),
-                table=subprocess.check_output(
-                    ["/bin/ps", "-ww", "-U", str(os.getuid()), "-o", "pid=,args="],
-                    text=True, errors="replace", timeout=5,
-                ),
+                send=lambda inbox, file, say: tabs.pi_request(
+                    inbox, file, id=hashlib.sha256(stamp.encode()).hexdigest()[:8], text=say
+                )
+                == "accepted",
+                restart=lambda pid: restart.exists() and tabs.close_pi_tab(pid),
                 receipt=self.pi_opened,
                 now=self.clock().timestamp(),
             )  # fmt: skip

@@ -1045,7 +1045,7 @@ PI_FILE = "/sessions/one.jsonl"
 PI_LINE = f"cd /work && claude --resume old\ncd /work && pi --session {PI_FILE}"
 
 
-def pi_task(tmp_path, monkeypatch, table="", allow_restart=False, **values):
+def pi_task(tmp_path, monkeypatch, found=(), allow_restart=False, **values):
     from axon import dispatch
 
     fake = FakeHub()
@@ -1053,19 +1053,17 @@ def pi_task(tmp_path, monkeypatch, table="", allow_restart=False, **values):
     fake.request(TASK, agent_id="a9", agent_sessions=PI_LINE, status="In Progress", **values)
     d, backend, _ = dispatcher(tmp_path, fake, pi_command=["nano", "pi"])
     calls = []
-    monkeypatch.setattr(dispatch.subprocess, "check_output", lambda *a, **k: table)
+    monkeypatch.setattr(dispatch.tabs, "pi_open", lambda file: list(found))
     monkeypatch.setattr(
         dispatch.tabs, "open_tab", lambda cwd, argv: calls.append(("open", cwd, argv))
     )
     monkeypatch.setattr(
         dispatch.tabs,
-        "deliver",
-        lambda *a, **k: calls.append(("send", *a, k["message_id"])) or (0, None),
+        "pi_request",
+        lambda inbox, file, **k: calls.append(("send", inbox, file, k)) or "accepted",
     )
     monkeypatch.setattr(
-        dispatch.tabs,
-        "close_idle_pi",
-        lambda file, pids: calls.append(("close", file, pids)) or True,
+        dispatch.tabs, "close_pi_tab", lambda pid: calls.append(("close", pid)) or True
     )
     if allow_restart:
         (d.settings.state_dir / "pi-restart").mkdir(parents=True)
@@ -1093,23 +1091,24 @@ def test_a_closed_pi_session_reopens_on_the_required_model_once(tmp_path, monkey
 
 
 def test_an_open_pi_session_on_the_model_gets_the_message(tmp_path, monkeypatch):
-    table = f" 7 pi --session {PI_FILE} --model deep/seek"
-    fake, d, _, calls = pi_task(tmp_path, monkeypatch, table)
+    fake, d, _, calls = pi_task(tmp_path, monkeypatch, [("/in", "idle", "7", "deep/seek")])
     d.reconcile()
-    assert [c[:3] for c in calls] == [("send", "pi", PI_FILE)] and len(calls[0][-1]) == 8
+    ((verb, inbox, file, sent),) = calls
+    assert (verb, inbox, file) == ("send", "/in", PI_FILE)
+    assert len(sent["id"]) == 8 and TASK in sent["text"]
     assert fake.rows[TASK]["dispatch"] == "Started"
 
 
 def test_a_pi_session_open_on_another_model_is_held_unless_closing_it_was_allowed(
     tmp_path, monkeypatch
 ):
-    table = f" 7 pi --session {PI_FILE} --model kimi"
-    fake, d, backend, calls = pi_task(tmp_path, monkeypatch, table)
+    other = [("/in", "idle", "7", "kimi")]
+    fake, d, backend, calls = pi_task(tmp_path, monkeypatch, other)
     d.reconcile()
     assert calls == [] and backend.calls == [] and fake.rows[TASK]["dispatch"] == "Requested"
-    fake, d, _, calls = pi_task(tmp_path / "b", monkeypatch, table, allow_restart=True)
+    fake, d, _, calls = pi_task(tmp_path / "b", monkeypatch, other, allow_restart=True)
     d.reconcile()
-    assert calls == [("close", PI_FILE, ["7"])] and fake.rows[TASK]["dispatch"] == "Requested"
+    assert calls == [("close", "7")] and fake.rows[TASK]["dispatch"] == "Requested"
 
 
 def test_a_pi_task_waits_for_its_due_date_and_fails_without_a_pi_session(tmp_path, monkeypatch):
