@@ -73,7 +73,10 @@ agent choice, install and service setup.
 - `src/axon/triggers.py` - recurring rule sources, local restart-safe
   incident state and create-only task requests. Each rule uses normal dispatch
   eligibility and launch receipts through the Soma consumer. Disk rules with
-  `step_bytes` retain the lowest pending level and serialize cleanup tasks.
+  `step_bytes` run one cleanup at a time: drops during it are its own, and its
+  completion sets the level the next alert must cross.
+  `close_after_seconds` is copied into the rule's state; the watch loop
+  (`Dispatcher.close_finished`) closes the finished tab.
   Reuse the newest live Codex or Claude worker from the same disk rule across recovery and Rex moves. Verify its exact block before sending.
   Claude follow-ups go through `tabs.deliver` and count as accepted once the transcript shows them.
   Worker receipts named in trigger state outlive their closed tasks, so the next alert can find the tab.

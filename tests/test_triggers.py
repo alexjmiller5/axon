@@ -211,14 +211,17 @@ def test_disk_steps_restart_coalesce_and_reset(rig, monkeypatch):
     first = tick(50)
     assert first and tick(40) == tick(28) == first
     tasks.edit(first, status="Completed")
-    second = tick(39)
+    # The drops to 28 and 39 happened while the first cleanup ran: they are its own.
+    assert tick(39) == tick(31) == first and tasks.inserts == 1
+    second = tick(30)
     assert second != first and tasks.inserts == 2
     assert make(source).status()["previous_task"] == first
     tasks.edit(second, status="Completed")
-    assert tick(59) == tick(30) == tick(21) == second
+    assert tick(30) == tick(59) == tick(21) == second
     third = tick(20)
     assert third != second
     tasks.edit(third, status="Completed")
+    assert tick(20) == third
     fourth = tick(9)
     tasks.edit(fourth, status="Completed")
     assert fourth != third and tick(0) == fourth
@@ -227,6 +230,33 @@ def test_disk_steps_restart_coalesce_and_reset(rig, monkeypatch):
     assert not make(source).status().get("previous_task")
     assert make(source).status()["workers"][:2] == [fourth, third]
     assert tasks.inserts == 5
+
+
+def test_disk_cleanup_that_ends_between_levels_still_alerts_on_the_next_drop(rig, monkeypatch):
+    tasks, make = rig
+    source = dict(type="disk", path="/", below_bytes=50, rearm_bytes=60, step_bytes=10)
+
+    def tick(free):
+        monkeypatch.setattr("axon.triggers.free_bytes", lambda path: free)
+        return make(source).tick(NOW)["task"]
+
+    first = tick(10)
+    tasks.edit(first, status="Completed")
+    assert tick(55) == tick(45) == first  # ended at 55, so 50 alone is not news
+    assert tick(40) != first
+
+
+def test_disk_drop_after_a_failed_launch_is_not_swallowed(rig, monkeypatch):
+    tasks, make = rig
+    source = dict(type="disk", path="/", below_bytes=50, rearm_bytes=60, step_bytes=10)
+
+    def tick(free):
+        monkeypatch.setattr("axon.triggers.free_bytes", lambda path: free)
+        return make(source).tick(NOW)["task"]
+
+    first = tick(50)
+    tasks.edit(first, dispatch="Failed")
+    assert tick(30) != first  # no agent saw the drop, so it still needs one
 
 
 def test_disk_five_steps(rig, monkeypatch):

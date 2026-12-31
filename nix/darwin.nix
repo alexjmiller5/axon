@@ -20,6 +20,7 @@ let
     lib.mapAttrs (_: rule: {
       inherit (rule) source;
       task_template = rule.taskTemplate;
+      close_after_seconds = rule.closeAfterSeconds;
     }) cfg.triggers
   ));
 
@@ -219,6 +220,11 @@ in
           taskTemplate = lib.mkOption {
             type = lib.types.nonEmptyStr;
             description = "ID of a live Soma task holding the title, instructions and task metadata to copy.";
+          };
+          closeAfterSeconds = lib.mkOption {
+            type = lib.types.nullOr lib.types.ints.unsigned;
+            default = null;
+            description = "Close the rule's agent tab this long after its task is done and the agent is idle (null: leave it open).";
           };
           source = lib.mkOption {
             type = lib.types.attrsOf lib.types.anything;

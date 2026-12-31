@@ -1,6 +1,7 @@
 import pytest
 import os
 import json
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from unittest.mock import Mock, patch
 
@@ -614,3 +615,84 @@ def test_closed_or_unusable_claude_tab_gets_a_new_worker(tmp_path):
         with patch("axon.rex_runtime.tabs.deliver") as deliver:
             dispatcher.handle(fake.rows[second])
         assert native.started == 1 and not deliver.called, case
+
+
+def finished_tab(tmp_path, monkeypatch, *, kind="claude", task_age=200, idle=130, wait=120):
+    """A completed cleanup with its tab open, and the blocks the daemon closes."""
+    fake, native, runtime, dispatcher, second = claude_disk_rig(tmp_path)
+    now = datetime(2026, 12, 31, 18, tzinfo=UTC)
+    dispatcher.clock = lambda: now
+    del fake.rows[second]
+    done = (now - timedelta(seconds=task_age)).isoformat().replace("+00:00", "Z")
+    fake.rows[TASK]["updated_at"] = done
+    path = runtime.worker_path(agent_name(TASK))
+    path.write_text(json.dumps({**json.loads(path.read_text()), "kind": kind}))
+    state = tmp_path / "triggers" / "disk.json"
+    state.write_text(json.dumps(dict(task=None, workers=[TASK], close_after_seconds=wait)))
+    at = now.timestamp() - idle
+    turn = {"state": "idle", "at": at}
+    monkeypatch.setattr("axon.rex_runtime.tabs.rex_claude_idle", lambda block, thread: turn)
+    monkeypatch.setattr(
+        "axon.rex_runtime.tabs.claude_session", lambda thread: {"background": False}
+    )
+    monkeypatch.setattr("axon.rex_runtime.tabs.remote_codex_tab", lambda identity: (BLOCK, 1))
+    thread = {"id": THREAD, "status": {"type": "idle"}, "updatedAt": at}
+    runtime.call_codex = lambda method, params: {"thread": thread}
+    closed = []
+
+    def rex_text(*args):
+        if args[:2] == ("block", "close"):
+            closed.append(args[2])
+            return "{}"
+        return "" if BLOCK in closed else f"block:other\n{BLOCK}\n"
+
+    runtime.rex_text = rex_text
+    return fake, dispatcher, state, thread, closed
+
+
+@pytest.mark.parametrize("kind", ["claude", "codex"])
+def test_finished_cleanup_tab_closes_once_after_the_wait(tmp_path, monkeypatch, kind):
+    _, dispatcher, _, _, closed = finished_tab(tmp_path, monkeypatch, kind=kind)
+    dispatcher.reconcile()
+    dispatcher.reconcile()
+    assert closed == [BLOCK]
+
+
+@pytest.mark.parametrize("kind", ["claude", "codex"])
+@pytest.mark.parametrize("change", [dict(task_age=119), dict(idle=119), dict(wait=None)])
+def test_recent_or_unconfigured_tab_stays_open(tmp_path, monkeypatch, kind, change):
+    _, dispatcher, _, _, closed = finished_tab(tmp_path, monkeypatch, kind=kind, **change)
+    dispatcher.close_finished()
+    assert not closed
+
+
+def test_tab_with_open_or_newer_work_stays_open(tmp_path, monkeypatch):
+    fake, dispatcher, state, _, closed = finished_tab(tmp_path, monkeypatch)
+    fake.rows[TASK]["status"] = "In Progress"
+    dispatcher.close_finished()
+    fake.rows[TASK]["status"] = "Completed"
+    # A second alert was routed to the same tab.
+    runtime, second = dispatcher.backend, "2" * 32
+    fake.rows[second] = {**fake.rows[TASK], "id": second, "status": "In Progress"}
+    worker = json.loads(runtime.worker_path(agent_name(TASK)).read_text())
+    runtime.worker_path(agent_name(second)).write_text(json.dumps({**worker, "task": second}))
+    state.write_text(json.dumps(dict(task=second, workers=[TASK], close_after_seconds=120)))
+    dispatcher.close_finished()
+    assert not closed
+
+
+def test_busy_or_moved_conversation_is_never_closed(tmp_path, monkeypatch):
+    _, dispatcher, _, _, closed = finished_tab(tmp_path / "a", monkeypatch)
+    monkeypatch.setattr("axon.rex_runtime.tabs.rex_claude_idle", lambda *a: "blocked")
+    dispatcher.close_finished()
+    monkeypatch.setattr("axon.rex_runtime.tabs.rex_claude_idle", lambda *a: {"at": 0})
+    monkeypatch.setattr("axon.rex_runtime.tabs.claude_session", lambda *a: {"background": True})
+    dispatcher.close_finished()
+    assert not closed
+    _, dispatcher, _, thread, closed = finished_tab(tmp_path / "b", monkeypatch, kind="codex")
+    thread["status"]["type"] = "active"
+    dispatcher.close_finished()
+    thread["status"]["type"] = "idle"
+    monkeypatch.setattr("axon.rex_runtime.tabs.remote_codex_tab", lambda *a: ("block:other", 1))
+    dispatcher.close_finished()
+    assert not closed

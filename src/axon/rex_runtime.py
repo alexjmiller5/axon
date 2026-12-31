@@ -120,8 +120,8 @@ class RexCodex:
         with codex_rpc(self.codex_socket) as rpc:
             return rpc(method, params)
 
-    def run_rex(self, *args):
-        result = subprocess.run(
+    def rex_text(self, *args):
+        return subprocess.run(
             [
                 "rex",
                 "--autostart=false",
@@ -133,8 +133,10 @@ class RexCodex:
             capture_output=True,
             check=True,
             timeout=15,
-        )
-        return json.loads(result.stdout)
+        ).stdout
+
+    def run_rex(self, *args):
+        return json.loads(self.rex_text(*args))
 
     @staticmethod
     def record_block(path, worker, block):
@@ -479,6 +481,50 @@ class RexCodex:
             )
         except (BackendError, *UNAVAILABLE):
             return False
+
+    def open_workers(self, tasks):
+        """(task, worker) for each open tab these named tasks used, newest task first."""
+        found = {}
+        for name, task in tasks:
+            try:
+                worker = json.loads(self.worker_path(name).read_text())
+            except (OSError, ValueError):
+                continue
+            if worker.get("task") == task and worker.get("block"):
+                found.setdefault(worker["block"], (task, worker))
+        if not found:
+            return []
+        try:
+            live = self.rex_text("block", "ls", "-A", "-q", "--short=false").split()
+        except UNAVAILABLE:
+            return []
+        return [entry for block, entry in found.items() if block in live]
+
+    def close_idle(self, worker, before):
+        """Close the worker's tab if it still shows that conversation, idle since `before`.
+
+        shortcut: an unsent draft in a Codex tab is not seen, check its input box as
+        rex_claude_idle does if that ever loses one."""
+        block, thread = worker["block"], worker["thread"]
+        try:
+            if worker.get("kind") == "claude":
+                turn = tabs.rex_claude_idle(block, thread)
+                session = tabs.claude_session(thread)
+                if isinstance(turn, str) or not session or session["background"]:
+                    return False
+                idle_since = turn["at"]
+            else:
+                native = self.call_codex("thread/read", {"threadId": thread})["thread"]
+                shown = tabs.remote_codex_tab(("codex", thread))
+                if native["status"]["type"] == "active" or not shown or shown[0] != block:
+                    return False
+                idle_since = native["updatedAt"]
+            if idle_since > before:
+                return False
+            self.rex_text("block", "close", block)
+        except UNAVAILABLE:
+            return False  # The next pass looks again.
+        return True
 
     def close(self, block):
         # The worker and its evidence stay available for exact reconciliation.

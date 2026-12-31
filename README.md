@@ -431,6 +431,7 @@ services.axon.triggers = {
   disk-cleanup = {
     intervalSeconds = 60;
     taskTemplate = "<soma-task-id>";
+    closeAfterSeconds = 120; # Default null leaves the finished tab open.
     source = {
       type = "disk";
       path = "/System/Volumes/Data";
@@ -458,7 +459,8 @@ without writing state or contacting Soma. `trigger status NAME` shows
 the last retained reading and task ID. `trigger run NAME` evaluates the
 rule and may create a task. Outside Nix, set
 `AXON_TRIGGER_FILE` to the path of a JSON object keyed by rule
-name. Each value has `source` and `task_template`. Invoke `trigger run` with
+name. Each value has `source`, `task_template` and optionally
+`close_after_seconds`. Invoke `trigger run` with
 your scheduler. Only run one installed rule per name on a host.
 
 - A disk or command condition opens one incident. The same rule can fire
@@ -467,9 +469,10 @@ your scheduler. Only run one installed rule per name on a host.
   the active incident.
 - With optional `step_bytes`, a disk rule fires at or below each new
   positive level (5, 4, 3, 2 and 1 GB above). A single reading crossing
-  several levels creates one task. While a task is open the lowest crossing
-  waits. The next low reading after completion sends one follow-up. Reaching
-  the rearm value resets the levels. State survives process restarts.
+  several levels creates one task. Every drop while a task is open belongs to
+  that task. Once it is done, the next task needs a drop to a level below where
+  it left the disk. A task whose launch failed does not absorb later drops.
+  Reaching the rearm value resets the levels. State survives process restarts.
   Rex prefers Codex when quota permits and the title names no agent. Each
   alert has its own task and delivery receipt. The rule remembers its last
   32 incident IDs across recovery. It sends one prompt to the newest open
@@ -479,6 +482,10 @@ your scheduler. Only run one installed rule per name on a host.
   worker is open, normal dispatch starts one replacement. To include an existing cleanup conversation,
   use `axon trigger remember RULE --task TASK_UUID` with its
   verified dispatch task ID. This changes only the rule's candidate list.
+- With `closeAfterSeconds` (`close_after_seconds` in JSON), the daemon closes
+  the rule's Rex tab that long after its newest task is completed or canceled.
+  It waits for the agent's turn to end and for the same quiet time since that
+  turn. A Claude tab with a typed draft or a running shell command stays open.
 - A schedule fires once per local occurrence. It considers the most
   recent occurrence within its catch-up window. It skips nonexistent
   spring clock times and uses the first occurrence when the clock falls back.

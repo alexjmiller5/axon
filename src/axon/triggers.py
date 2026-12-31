@@ -77,6 +77,7 @@ class Command(Definition):
 class Trigger(Definition):
     source: Annotated[Disk | Schedule | Command, Field(discriminator="type")]
     task_template: str = Field(min_length=1, max_length=128)
+    close_after_seconds: int | None = Field(default=None, ge=0)
 
 
 class Reading(Definition):
@@ -203,7 +204,11 @@ class Runner:
             if state.get("pending"):
                 self.deliver(state)
             reading = self.preview(now)
-            state.update(reading=reading, checked_at=now.isoformat())
+            state.update(
+                reading=reading,
+                checked_at=now.isoformat(),
+                close_after_seconds=self.rule.close_after_seconds,  # the daemon closes the tab
+            )
             incident = state["condition"]
             source = self.rule.source
             if isinstance(source, Disk) and source.step_bytes:
@@ -229,40 +234,41 @@ class Runner:
         if prior:
             state["workers"] = list(dict.fromkeys([prior, *state.get("workers", [])]))[:32]
         if reading["state"] == "clear":
-            state.pop("waiting_bytes", None)
             state.pop("level_bytes", None)
             state.pop("previous_task", None)
             if prior and self.ended(prior):
                 state.update(task=None, condition=None)
             return
-        if reading["state"] != "matched":
-            return
+        outcome = self.outcome(prior) if prior else None
+        if prior and not outcome:
+            return  # Every drop during a cleanup belongs to that cleanup.
         step = source.step_bytes
         # Round up to the lowest crossed positive threshold. Never replay skipped levels.
         drops = min(
             (source.below_bytes - reading["free_bytes"]) // step, (source.below_bytes - 1) // step
         )
-        level = source.below_bytes - drops * step
-        level = min(level, state.get("waiting_bytes", level))
+        level = source.below_bytes - max(drops, 0) * step
+        if outcome == "finished" and state.get("settled_task") != prior:
+            # The next alert needs a full step below where this cleanup left the disk.
+            state.update(settled_task=prior, level_bytes=level)
+        if reading["state"] != "matched":
+            return
         if level >= state.get("level_bytes", source.rearm_bytes):
             return
-        if prior and not self.ended(prior):
-            state["waiting_bytes"] = level
-            return
-        state.pop("waiting_bytes", None)
         state.update(previous_task=prior, level_bytes=level)
         state["condition"] = self.prepare(state, "condition:" + uuid4().hex, now)
 
-    def ended(self, task: str) -> bool:
+    def outcome(self, task: str) -> Literal["finished", "failed"] | None:
+        """None while the task is open; failed when no agent ever started on it."""
         rows = self.hub.rows("tasks", ["id", "status", "dispatch", "deleted_at"], {"id": task})
-        return bool(
-            rows
-            and (
-                rows[0].get("deleted_at")
-                or rows[0].get("dispatch") == "Failed"
-                or rows[0].get("status") in {"Completed", "Canceled"}
-            )
-        )
+        if not rows:
+            return None
+        if rows[0].get("deleted_at") or rows[0].get("status") in {"Completed", "Canceled"}:
+            return "finished"
+        return "failed" if rows[0].get("dispatch") == "Failed" else None
+
+    def ended(self, task: str) -> bool:
+        return self.outcome(task) is not None
 
     def occurrence(self, identity: str) -> str:
         return json.dumps([self.name, identity], ensure_ascii=False, separators=(",", ":"))

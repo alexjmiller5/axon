@@ -151,6 +151,28 @@ class Dispatcher:
                     and row.get("agent_sessions") in (None, "")
                 ):
                     self.handle(row)
+        self.close_finished()
+
+    def close_finished(self) -> None:
+        """Close a trigger's tab once its newest task is done and the agent has been
+        idle for the rule's close_after_seconds."""
+        if not isinstance(self.backend, RexCodex):
+            return
+        for state in self.trigger_states():
+            wait = state.get("close_after_seconds")
+            if wait is None:
+                continue
+            tasks = [t for t in (state.get("task"), *(state.get("workers") or ())) if t]
+            before = self.clock() - timedelta(seconds=wait)
+            for task, worker in self.backend.open_workers((agent_name(t), t) for t in tasks):
+                row = self.read(task)
+                if (
+                    row
+                    and row["status"] in ("Completed", "Canceled")
+                    and datetime.fromisoformat(row["updated_at"]) <= before
+                    and self.backend.close_idle(worker, before.timestamp())
+                ):
+                    log.info("closed finished tab", task=task, block=worker["block"])
 
     def prune_receipts(self) -> None:
         """Receipts only guard open work against a second launch; drop them once closed."""
