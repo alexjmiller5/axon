@@ -8,7 +8,7 @@ import re
 import shutil
 import subprocess
 import sys
-from datetime import UTC, datetime, time, timedelta
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from importlib.resources import files
 from tempfile import NamedTemporaryFile
@@ -16,7 +16,7 @@ from typing import Annotated, Literal
 from uuid import UUID, uuid4, uuid5
 from zoneinfo import ZoneInfo
 
-from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
+from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from .config import CredentialError, Settings, resolve_token
 from .handoffs import Handoffs, _sync, _sync_directory
@@ -41,32 +41,6 @@ class Disk(Definition):
         return self
 
 
-class Schedule(Definition):
-    type: Literal["schedule"]
-    time: time
-    timezone: str
-    weekdays: set[Annotated[int, Field(ge=0, le=6)]] = Field(
-        default_factory=lambda: set(range(7)), min_length=1
-    )
-    catchup_seconds: int = Field(default=900, ge=60, le=86400)
-
-    @field_validator("timezone")
-    @classmethod
-    def known_timezone(cls, value):
-        try:
-            ZoneInfo(value)
-        except (KeyError, ValueError):
-            raise ValueError("schedule requires an IANA timezone") from None
-        return value
-
-    @field_validator("time")
-    @classmethod
-    def wall_clock(cls, value):
-        if value.tzinfo or value.second or value.microsecond:
-            raise ValueError("schedule time must be local HH:MM")
-        return value
-
-
 class Command(Definition):
     type: Literal["command"]
     argv: list[Annotated[str, Field(min_length=1)]] = Field(min_length=1)
@@ -75,7 +49,7 @@ class Command(Definition):
 
 
 class Trigger(Definition):
-    source: Annotated[Disk | Schedule | Command, Field(discriminator="type")]
+    source: Annotated[Disk | Command, Field(discriminator="type")]
     task_template: str = Field(min_length=1, max_length=128)
     close_after_seconds: int | None = Field(default=None, ge=0)
 
@@ -96,7 +70,7 @@ def free_bytes(path: Path) -> int:
     return shutil.disk_usage(path).free
 
 
-def observe(source: Disk | Schedule | Command, now: datetime) -> Reading:
+def observe(source: Disk | Command, now: datetime) -> Reading:
     if isinstance(source, Disk):
         available = free_bytes(source.path)
         if available < source.below_bytes or (
@@ -108,18 +82,6 @@ def observe(source: Disk | Schedule | Command, now: datetime) -> Reading:
         else:
             state = "hold"
         return Reading(state=state, free_bytes=available)
-    if isinstance(source, Schedule):
-        zone = ZoneInfo(source.timezone)
-        today = now.astimezone(zone).date()
-        for day in (today, today - timedelta(days=1)):
-            if day.weekday() not in source.weekdays:
-                continue
-            occurrence = datetime.combine(day, source.time, zone).astimezone(UTC)
-            if occurrence.astimezone(zone).time() != source.time:
-                continue  # This wall time does not exist during the spring clock change.
-            if 0 <= (now - occurrence).total_seconds() <= source.catchup_seconds:
-                return Reading(state="event", id=occurrence.isoformat())
-        return Reading(state="hold")
     try:
         result = subprocess.run(
             source.argv,

@@ -75,24 +75,6 @@ def test_lost_insert_reply_retries_same_task_after_restart(rig, monkeypatch):
     assert tasks.inserts == 2
 
 
-def test_schedule_local_time_and_limited_catchup(rig):
-    tasks, make = rig
-    source = {
-        "type": "schedule",
-        "time": "09:00",
-        "timezone": "America/New_York",
-        "weekdays": [0],
-        "catchup_seconds": 900,
-    }
-    runner = make(source)
-    assert runner.tick(NOW.replace(hour=13, minute=59))["task"] is None
-    first = runner.tick(NOW.replace(minute=12))["task"]
-    assert first in tasks.rows
-    assert make(source).tick(NOW.replace(minute=14))["task"] == first
-    assert tasks.inserts == 1
-    assert make(source, "new-rule").tick(NOW.replace(minute=16))["task"] is None
-
-
 def test_command_event_replay_failure_and_recovery(rig, tmp_path):
     tasks, make = rig
     data = tmp_path / "result.json"
@@ -169,7 +151,8 @@ def test_scheduled_task_reaches_normal_dispatcher_exactly_once(tmp_path):
 
     fake = FakeHub([{"id": "template", "title": "Weekly review", "notes": "Review the week."}])
     dispatch, backend, _ = dispatcher(tmp_path, fake)
-    source = {"type": "schedule", "time": "14:00", "timezone": "UTC"}
+    event = 'print(\'{"state":"event","id":"week-1"}\')'
+    source = {"type": "command", "argv": [sys.executable, "-c", event]}
     configured = Trigger(source=source, task_template="template")
     rule = Runner("weekly", configured, tmp_path, dispatch.hub, "UTC", 0)
     task = rule.tick(NOW)["task"]
@@ -194,7 +177,7 @@ def test_check_can_be_updated_without_rearming_a_live_incident(rig, monkeypatch)
 
 def test_task_identity_matches_soma_policy_vector(rig):
     _, make = rig
-    rule = make({"type": "schedule", "time": "14:00", "timezone": "UTC"}, "weekly")
+    rule = make({"type": "command", "argv": ["true"]}, "weekly")
     identity = rule.occurrence("event:2026-12-14T14:00:00+00:00")
     assert rule.task_id(identity) == "85f873b3c72c50e39ff9e6c6974cd06e"
 

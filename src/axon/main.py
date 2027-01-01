@@ -2,11 +2,13 @@
 
 axon watch    reconcile, then long-poll the subscription forever
 axon once     one reconciliation pass over Requested tasks, no polling
-axon due-preview  list eligible automatic tasks without launching or patching
 axon retry-failed [--apply]  preview or requeue failed handoffs that never sent a prompt
 axon prompt   print the prompt template in effect (copy it to edit)
 axon route TASK|--conversation AGENT SESSION --key KEY --say TEXT
                                queue a message for a task's conversation
+axon route --template TEMPLATE --key KEY --say TEXT
+                               create a task from a Soma task template and request an agent
+axon zone     print the time zone of the newest location fix
 axon trigger {preview,status,run} NAME   inspect or evaluate a persistent rule
 axon deliver AGENT SESSION --say TEXT [--cwd DIR] [--id ID] [--resume]   one send attempt
 axon waiting AGENT SESSION [--kind KIND]... [--keep-open] | --clear   what it waits on
@@ -19,8 +21,12 @@ import argparse
 import os
 import re
 import sys
+import subprocess
 import time
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
+from uuid import UUID, uuid5
+from zoneinfo import ZoneInfo
 
 import structlog
 
@@ -30,6 +36,7 @@ from .triggers import trigger_cli
 from .dispatch import DEFAULT_PROMPT, Dispatcher, quota_axi
 from .hub import Hub, HubError
 from .rex_runtime import RexCodex
+from .schedule import LocationCalendar
 
 log = structlog.get_logger()
 
@@ -83,6 +90,61 @@ def watch(
             sleep(30)
 
 
+ROW_ID = re.compile(r"[A-Za-z0-9_-]{8,64}")
+TEMPLATE_NAMESPACE = UUID("6f0c1d2e-7a4b-4c58-9d3e-2b1a0f9e8d7c")
+TEMPLATE_COLUMNS = ("title", "notes", "links", "tags", "project_ids", "agent_id")
+
+
+def soma(*args: str, stdin: str | None = None) -> str:
+    command = json.loads(os.environ.get("AXON_SOMA_COMMAND") or '["soma"]')
+    result = subprocess.run(
+        [*command, *args], input=stdin, capture_output=True, text=True, timeout=120, check=False
+    )
+    if result.returncode:
+        raise RuntimeError(f"soma {args[0]} exit {result.returncode}")
+    return result.stdout
+
+
+def create_from_template(template: str, key: str, say: str) -> str:
+    """Copy a Soma task template into a new requested task, once per template and key."""
+    task = uuid5(TEMPLATE_NAMESPACE, f"{template}:{key}").hex
+    if json.loads(soma("sql", f"SELECT id FROM tasks WHERE id = '{task}'")):
+        return f"already created {task}"
+    rows = json.loads(
+        soma(
+            "sql",
+            f"SELECT {', '.join(TEMPLATE_COLUMNS)} FROM task_templates "
+            f"WHERE id = '{template}' AND deleted_at IS NULL",
+        )
+    )
+    if not rows or not rows[0].get("title"):
+        raise RuntimeError("the task template is missing, deleted or untitled")
+    zone = os.environ.get("AXON_TIME_ZONE")
+    local = datetime.now(UTC).astimezone(ZoneInfo(zone) if zone else None)
+    start = timedelta(minutes=int(os.environ.get("AXON_DAY_START_MINUTES") or 0))
+    today = (local - start).date().isoformat()
+    row = {k: v for k, v in rows[0].items() if v not in (None, "")}
+    for column in ("tags", "project_ids"):
+        if isinstance(row.get(column), str):
+            row[column] = json.loads(row[column])
+    note = f"{today}: {say} (task template {template})"
+    row.update(
+        id=task,
+        notes=f"{row['notes']}\n{note}" if row.get("notes") else note,
+        status="To Do",
+        lane="AI",
+        priority="High",
+        dispatch="Requested",
+        due_date=today,
+    )
+    soma("insert", "tasks", stdin=json.dumps([row]))
+    try:
+        soma("sync")  # the daemon reads the hub; background sync covers a failure here
+    except (RuntimeError, OSError, subprocess.SubprocessError):
+        pass
+    return f"created {task}"
+
+
 def route_cli(argv: list[str]) -> int:
     """Queue a message for a task; the running daemon delivers it. Needs no hub settings."""
     parser = argparse.ArgumentParser(prog="axon route", exit_on_error=False)
@@ -93,6 +155,7 @@ def route_cli(argv: list[str]) -> int:
         metavar=("AGENT", "SESSION"),
         help="in place of the task: the open task that lists this conversation",
     )
+    parser.add_argument("--template", help="in place of the task: a Soma task template to copy")
     parser.add_argument("--key", required=True, help="a message with the same key is queued once")
     parser.add_argument("--say", required=True, help="text for the agent; never untrusted content")
     try:
@@ -100,12 +163,26 @@ def route_cli(argv: list[str]) -> int:
     except argparse.ArgumentError as error:
         print(f"axon route: {error}", file=sys.stderr)
         return 2
-    if bool(opts.task) == bool(opts.conversation and all(opts.conversation)):
-        print("axon route: pass a task or --conversation AGENT SESSION", file=sys.stderr)
+    targets = [opts.task, opts.conversation and all(opts.conversation), opts.template]
+    if sum(map(bool, targets)) != 1:
+        print(
+            "axon route: pass a task, --conversation AGENT SESSION or --template TEMPLATE",
+            file=sys.stderr,
+        )
         return 2
     if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]{0,119}", opts.key):
         print("axon route: --key takes letters, digits, dot, dash and underscore", file=sys.stderr)
         return 2
+    if opts.template:
+        if not ROW_ID.fullmatch(opts.template):
+            print("axon route: --template takes a task template ID", file=sys.stderr)
+            return 2
+        try:
+            print(create_from_template(opts.template, opts.key, opts.say))
+        except (RuntimeError, OSError, ValueError, subprocess.SubprocessError) as error:
+            print(f"axon route: {error}", file=sys.stderr)
+            return 1
+        return 0
     state = os.environ.get("AXON_STATE_DIR")
     routes = (Path(state) if state else _xdg("XDG_STATE_HOME", ".local/state")) / "routes"
     if opts.conversation and not routes.is_dir():
@@ -142,7 +219,7 @@ def _cli(argv: list[str] | None = None) -> int:
         return trigger_cli(args[1:])
     if command == "route":
         return route_cli(args[1:])
-    if command not in ("watch", "once", "prompt", "due-preview", "retry-failed"):
+    if command not in ("watch", "once", "prompt", "zone", "retry-failed"):
         print(__doc__.strip(), file=sys.stderr)
         return 0 if command in ("-h", "--help") else 2
     if command == "retry-failed" and args[1:] not in ([], ["--apply"]):
@@ -156,7 +233,7 @@ def _cli(argv: list[str] | None = None) -> int:
             structlog.processors.JSONRenderer(),
         ],
     )
-    settings = Settings(due_tasks_enabled=True) if command == "due-preview" else Settings()
+    settings = Settings()
     if command == "prompt":
         path = settings.prompt_file
         print(path.read_text() if path.exists() else DEFAULT_PROMPT, end="")
@@ -181,13 +258,18 @@ def _cli(argv: list[str] | None = None) -> int:
             prompt_file=settings.prompt_file,
         )
     dispatcher = Dispatcher(hub, settings, backend, quota_axi(settings))
-    if command == "due-preview":
+    if command == "zone":
+        calendar = LocationCalendar(
+            hub, settings.location_stream, settings.state_dir / "location.json"
+        )
         try:
-            candidates = dispatcher.due_candidates()
-        except HubError as error:
-            print(f"due preview unavailable: {error}", file=sys.stderr)
+            zone = calendar.zone(datetime.now(UTC), fresh=True)
+        except (HubError, CredentialError) as error:
+            zone = None
+            print(f"zone unavailable: {error}", file=sys.stderr)
+        if zone is None:
             return 1
-        print(json.dumps([{k: row[k] for k in ("id", "title", "due_date")} for row in candidates]))
+        print(zone.key)
     elif command == "retry-failed":
         apply = args[1:] == ["--apply"]
         try:

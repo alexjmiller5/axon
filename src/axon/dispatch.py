@@ -13,7 +13,7 @@ import re
 import socket
 import subprocess
 from collections.abc import Callable
-from datetime import UTC, date, datetime, time, timedelta
+from datetime import UTC, date, datetime, timedelta
 from urllib.parse import urlsplit
 from zoneinfo import ZoneInfo
 
@@ -27,7 +27,6 @@ from .errors import BackendError
 from .handoffs import Handoffs
 from .hub import Hub, HubError, RevisionConflict
 from .rex_runtime import RexCodex
-from .schedule import LocationCalendar
 
 log = structlog.get_logger()
 
@@ -117,19 +116,14 @@ def _alias_pattern(alias: str) -> re.Pattern:
 
 
 # Automatic dispatch takes only these; the hub bills every row a pull returns.
-OPEN_AI = {"lane": "AI", "status": "To Do"}
 QUOTA_WAIT_ALERT = timedelta(minutes=30)
 
 
 class Dispatcher:
-    def __init__(self, hub: Hub, settings: Settings, backend, quota, *, clock=None, calendar=None):
+    def __init__(self, hub: Hub, settings: Settings, backend, quota, *, clock=None):
         self.hub, self.settings, self.backend, self.quota = hub, settings, backend, quota
         self.handoffs = Handoffs(settings.state_dir)
         self.clock = clock or (lambda: datetime.now(UTC))
-        self.calendar = calendar or LocationCalendar(
-            hub, settings.location_stream, settings.state_dir / "location.json"
-        )
-        self.location_retry_at = None
         # shortcut: in memory, so a daemon restart restarts the wait clock.
         self.quota_held: dict[str, tuple[datetime, str]] = {}
         self.pi_opened: dict[str, float] = {}
@@ -141,16 +135,6 @@ class Dispatcher:
         self.route_pending()
         for row in self.hub.rows(TABLE, COLUMNS, {"dispatch": "Requested"}):
             self.handle(row)
-        if self.settings.due_tasks_enabled:
-            self.handle_ids(self.handoffs.pending_automatic())
-            for row in self.hub.rows(TABLE, COLUMNS, OPEN_AI):
-                if (
-                    self.automatic(row)
-                    and not row.get("deleted_at")
-                    and row.get("due_date")
-                    and row.get("agent_sessions") in (None, "")
-                ):
-                    self.handle(row)
         self.close_finished()
 
     def close_finished(self) -> None:
@@ -287,21 +271,6 @@ class Dispatcher:
                 results.append({"id": task, "title": row["title"]})
         return results
 
-    def due_candidates(self) -> list[dict]:
-        if not self.settings.due_tasks_enabled:
-            return []
-        now = self.clock()
-        zone = self.calendar.zone(now, fresh=True)
-        if zone is None:
-            raise HubError("location unavailable for due preview")
-        return [
-            row
-            for row in self.hub.rows(TABLE, COLUMNS, OPEN_AI)
-            if self.automatic(row)
-            and self.eligible(row, now=now, zone=zone)
-            and self.handoffs.read(row["id"]) not in ("delivering", "delivered")
-        ]
-
     # --- routed messages --------------------------------------------------------
 
     def route_pending(self) -> None:
@@ -373,11 +342,8 @@ class Dispatcher:
         log.info("routed", key=key, task=task, why="new agent")
         return True
 
-    def automatic(self, row: dict) -> bool:
-        return self.settings.due_tasks_enabled and row.get("dispatch") in (None, "")
-
     def intent(self, row: dict) -> bool:
-        return row.get("dispatch") == "Requested" or self.automatic(row)
+        return row.get("dispatch") == "Requested"
 
     def handle_ids(self, row_ids) -> None:
         for row_id in row_ids:
@@ -405,14 +371,9 @@ class Dispatcher:
         task = row["id"]
         if model := self.pi_model(row.get("agent_id")):
             return self.continue_pi(row, model)
-        automatic = self.automatic(row)
         receipt = self.handoffs.record(task)
         if receipt and receipt["phase"] == "delivered":
-            if automatic and receipt["settled"]:
-                return
-            if not automatic or receipt["automatic"]:
-                return self.mark(task, {"dispatch": "Started"}, automatic=automatic)
-            return
+            return self.mark(task, {"dispatch": "Started"})
         phase = receipt["phase"] if receipt else None
         if phase == "delivering":
             if isinstance(self.backend, RexCodex) and self.backend.delivery_accepted(
@@ -420,7 +381,7 @@ class Dispatcher:
             ):
                 self.handoffs.write(task, "delivered")
                 log.info("dispatched", task=task, agent=agent_name(task), why="delivery accepted")
-                return self.mark(task, {"dispatch": "Started"}, automatic=automatic)
+                return self.mark(task, {"dispatch": "Started"})
             if isinstance(self.backend, RexCodex) and self.backend.never_sent(
                 agent_name(task), task
             ):
@@ -432,13 +393,10 @@ class Dispatcher:
                         "uncertain prompt delivery; operator reconciliation required", task=task
                     )
                 return
-        if automatic:
-            if row.get("lane") != "AI" or row.get("status") != "To Do":
-                return
         if row["lane"] == "Me":
-            return self.fail(task, "lane is Me: only the user takes this task", automatic=automatic)
+            return self.fail(task, "lane is Me: only the user takes this task")
         if row["status"] in ("Completed", "Canceled"):
-            return self.fail(task, f"task is {row['status']}", automatic=automatic)
+            return self.fail(task, f"task is {row['status']}")
         if not self.eligible(row):
             return
         name = agent_name(task)
@@ -449,7 +407,7 @@ class Dispatcher:
             if phase == "blank" and not self.deliver(name, row):
                 return
             log.info("adopting existing agent", task=task, agent=name)
-            return self.mark(task, {"dispatch": "Started"}, automatic=automatic)
+            return self.mark(task, {"dispatch": "Started"})
         except BackendError as error:
             if self.handoffs.read(task) == "delivering":
                 return
@@ -458,9 +416,7 @@ class Dispatcher:
             if error.code == "agent_not_found" and phase and isinstance(self.backend, RexCodex):
                 return
             if error.code != "agent_not_found":
-                return self.fail(
-                    task, f"The agent runtime is unavailable: {error}", automatic=automatic
-                )
+                return self.fail(task, f"The agent runtime is unavailable: {error}")
         disk = self.disk_context(task)
         title = row["title"] or ""
         spec, why = self.choose(title, prefer_codex=bool(disk), required=row.get("agent_id"))
@@ -482,11 +438,9 @@ class Dispatcher:
             if error.code in ("auth_pending", "not_ready"):
                 log.info("capture queued", task=task, reason=str(error))
                 return
-            return self.fail(
-                task, f"Could not start an agent ({spec.kind}): {error}", automatic=automatic
-            )
+            return self.fail(task, f"Could not start an agent ({spec.kind}): {error}")
         log.info("dispatched", task=task, agent=name, kind=spec.kind, model=spec.model, why=why)
-        self.mark(task, {"dispatch": "Started"}, automatic=automatic)
+        self.mark(task, {"dispatch": "Started"})
 
     def register_session(self, name: str, spec: AgentSpec, row: dict) -> None:
         """Best effort: the registry describes sessions; receipts guard launches.
@@ -515,7 +469,7 @@ class Dispatcher:
         except (OSError, ValueError, KeyError, TypeError, HubError) as error:
             log.warning("session not registered", task=row["id"], reason=type(error).__name__)
 
-    def eligible(self, row: dict, *, now=None, zone=None) -> bool:
+    def eligible(self, row: dict, *, now=None) -> bool:
         """Requested means pending intent, never permission to bypass a hold."""
         if row.get("deleted_at") or not self.intent(row):
             return False
@@ -526,8 +480,6 @@ class Dispatcher:
         if PAUSED.search("\n".join(row.get(k) or "" for k in ("title", "notes", "body"))):
             return False
         now = now or self.clock()
-        if self.automatic(row) and not self.due_ready(row, now, zone=zone):
-            return False
         local = (
             now.astimezone(ZoneInfo(self.settings.time_zone))
             if self.settings.time_zone
@@ -535,7 +487,7 @@ class Dispatcher:
         )
         due = row.get("due_date")
         try:
-            if not self.automatic(row) and due is not None and due != "":
+            if due is not None and due != "":
                 if not isinstance(due, str):
                     return False
                 if re.fullmatch(r"\d{4}-\d{2}-\d{2}", due):
@@ -566,46 +518,6 @@ class Dispatcher:
             if not target or target.get("status") not in ("Completed", "Canceled"):
                 return False
         return True
-
-    def due_ready(self, row: dict, now: datetime, *, zone=None) -> bool:
-        if (
-            row.get("lane") != "AI"
-            or row.get("status") != "To Do"
-            or row.get("agent_sessions") not in (None, "")
-        ):
-            return False
-        receipt = self.handoffs.record(row["id"])
-        if receipt and not receipt["automatic"]:
-            return False
-        due = row.get("due_date")
-        if not isinstance(due, str) or not due:
-            return False
-        if zone is None and self.location_retry_at is not None and now < self.location_retry_at:
-            return False
-        try:
-            zone = zone or self.calendar.zone(now)
-            if zone is None:
-                return False
-            if re.fullmatch(r"\d{4}-\d{2}-\d{2}", due):
-                due_day, deadline = date.fromisoformat(due), None
-            else:
-                if "T" not in due:
-                    return False
-                deadline = datetime.fromisoformat(due.replace("Z", "+00:00"))
-                deadline = deadline.replace(tzinfo=zone) if deadline.tzinfo is None else deadline
-                due_day = deadline.astimezone(zone).date()
-            if due_day < self.settings.due_tasks_since:
-                return False
-            morning = datetime.combine(due_day, time(5), zone)
-            return now >= morning and (deadline is None or now >= deadline)
-        except HubError as error:
-            delay = 3600 if error.credential else max(30, error.retry_after or 30)
-            self.location_retry_at = now + timedelta(seconds=delay)
-            log.warning("location unavailable", reason=type(error).__name__, retry_in=delay)
-            return False
-        except (ValueError, TypeError, OverflowError) as error:
-            log.warning("automatic task held", task=row["id"], reason=type(error).__name__)
-            return False
 
     def trigger_states(self) -> list[dict]:
         states = []
@@ -747,7 +659,7 @@ class Dispatcher:
             if isinstance(self.backend, RexCodex)
             else {}
         )
-        self.handoffs.write(row["id"], "blank", automatic=self.automatic(row))
+        self.handoffs.write(row["id"], "blank")
         priors = [prior for prior in previous or () if prior and prior != row["id"]]
         left = self.quota() if priors else {}
         usable = {k for k in KINDS if (left.get(k) or 0) >= self.settings.min_quota_percent}
@@ -781,12 +693,6 @@ class Dispatcher:
 
     def deliver(self, name: str, row: dict) -> bool:
         self.backend.ready(name)
-        if self.automatic(row):
-            try:
-                if self.calendar.zone(self.clock(), fresh=True) is None:
-                    return False
-            except HubError:
-                return False
         current = self.read(row["id"])
         if not current or not self.eligible(current):
             return False
@@ -847,14 +753,13 @@ class Dispatcher:
 
     # --- writes ---------------------------------------------------------------
 
-    def fail(self, task: str, reason: str, *, automatic=False) -> None:
+    def fail(self, task: str, reason: str) -> None:
         log.warning("dispatch failed", task=task, reason=reason)
         stamp = datetime.now(UTC).strftime("%Y-%m-%d %H:%M UTC")
         self.mark(
             task,
             {"dispatch": "Failed"},
             note=f"Axon {stamp}: {reason}",
-            automatic=automatic,
         )
 
     def notify_failure(self, task: str) -> None:
@@ -875,19 +780,14 @@ class Dispatcher:
         if result.returncode:
             log.error("failure notification refused", task=task, exit_code=result.returncode)
 
-    def mark(self, task: str, values: dict, note: str | None = None, *, automatic=False) -> None:
+    def mark(self, task: str, values: dict, note: str | None = None) -> None:
         """Revision-checked patch from a fresh read; a concurrent edit is re-read,
         and a row no longer Requested is left as the other writer set it."""
         for _ in range(3):
             row = self.read(task)
             if not row or row["deleted_at"]:
                 return
-            if automatic:
-                if row.get("dispatch") not in (None, ""):
-                    return
-                if values.get("dispatch") == "Failed" and not self.eligible(row):
-                    return
-            elif row.get("dispatch") != "Requested":
+            if row.get("dispatch") != "Requested":
                 return
             patch = dict(values)
             if note:
@@ -898,8 +798,6 @@ class Dispatcher:
                 )
                 if values.get("dispatch") == "Failed":
                     self.notify_failure(task)
-                if automatic and values.get("dispatch") == "Started":
-                    self.handoffs.write(task, "delivered", automatic=True, settled=True)
                 return
             except RevisionConflict:
                 continue

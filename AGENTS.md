@@ -63,14 +63,14 @@ agent choice, install and service setup.
   quota-axi reads and `run`, which starts Claude or Codex on the first account
   with usage left. `nix/home.nix` installs it and links shared account-home
   entries.
-- `src/axon/schedule.py` - incremental indexed stream reads, newest-event
+- `src/axon/schedule.py` - `axon zone`: incremental indexed stream reads, newest-event
   selection and offline IANA zone lookup. A serialized atomic cache binds its
   checkpoint, selection and future observations to hub/stream. Share snapshots
-  for 30 seconds; catch up before delivery. Incomplete reads never advance state.
+  for 30 seconds. Incomplete reads never advance state.
   Generation changes, damaged cache and a selected fix made future by clock
   rollback rebuild from the archive. At most 10,000 distinct future timestamps
-  and 8 MB of cache are retained; exceeding capacity holds automatic work.
-- `src/axon/triggers.py` - recurring rule sources, local restart-safe
+  and 8 MB of cache are retained; exceeding capacity fails the read.
+- `src/axon/triggers.py` - disk and command rule sources, local restart-safe
   incident state and create-only task requests. Each rule uses normal dispatch
   eligibility and launch receipts through the Soma consumer. Disk rules with
   `step_bytes` run one cleanup at a time: drops during it are its own, and its
@@ -81,7 +81,10 @@ agent choice, install and service setup.
   Claude follow-ups go through `tabs.deliver` and count as accepted once the transcript shows them.
   Worker receipts named in trigger state outlive their closed tasks, so the next alert can find the tab.
   Only local trigger state links the previous task to the current one.
-- `src/axon/main.py` - the watch loop and CLI, including trigger commands.
+- `src/axon/main.py` - the watch loop and CLI, including trigger commands and
+  `route --template`, which copies a Soma `task_templates` row into a new
+  requested task through the Soma command (`AXON_SOMA_COMMAND`) in the caller's
+  process; the task ID is derived from template and key, so a repeat creates nothing.
 - `nix/darwin.nix` - `services.axon` (generic options only).
 
 ## Rules
@@ -96,8 +99,8 @@ agent choice, install and service setup.
   long polls and a bounded 30-second reconciliation recheck held requests. `time_zone` and `day_start_minutes` select the
   task calendar; absent timezone uses the host local zone.
 - `handoffs.py` atomically retains blank/delivering/delivered phases in the
-  configured state directory. Automatic receipts retain origin intent and
-  settlement in the same atomic write; legacy plain phases are explicit.
+  configured state directory. A receipt is a plain phase or a JSON object
+  (`automatic`, `settled`); both forms are read.
   A stable per-task flock serializes watch/once delivery; never unlink lock files
   while a process can hold them. After startup, recheck eligibility and the row
   revision immediately before prompting. Held blank agents are reused across
@@ -107,13 +110,9 @@ agent choice, install and service setup.
   failures propagate and prevent new delivery. Restart tests are not power-loss
   proof. An uncertain prompt stays pending
   for operator reconciliation through Rex and Soma, never an automatic resend.
-- Automatic due dispatch is opt-in (`due_tasks_enabled`) and requires an explicit
-  earliest date (`due_tasks_since`). Only blank-dispatch, dated AI To Do tasks
-  without session history qualify. Use 05:00 in the newest valid live fix
-  timezone regardless of fix age, preserving explicit instants and stored dates.
-  Failed reads/missing location hold automatic work; credential failures back off
-  an hour. Explicit requests retain their existing calendar. `due-preview` never
-  patches tasks or launches agents. All existing holds and receipts apply.
+- Axon launches only `Requested` rows. When a task's due date arrives is a
+  sensor's decision (Vagus' due-date rule calls `axon route`); time-of-day rules
+  live there too.
 - **Never launch twice.** The worker name is derived from the task id; an
   existing worker receipt is adopted. `Failed` is terminal until someone sets `Requested`.
   `retry-failed --apply` does that in bulk only for eligible failed explicit
@@ -142,7 +141,7 @@ consumer), column reads `id,updated_at,hub_at,dispatch,notes` and patches of
 `tables:write:agent_sessions` (one registry row per launched session) and,
 on `agent_sessions`, column reads `id,updated_at,hub_at,status,display,task_ids`
 with patches of `status,display,task_ids` (the row is marked Completed when
-its task closes). Automatic due dispatch additionally requires the consumer's
+its task closes). `axon zone` additionally requires the consumer's
 exact `streams:read:<location-stream>` grant. No files or other tables.
 `agent-dispatch-tasks-v1` and `agent-dispatch-rule` are the Soma creation
 policy's identifiers, bound to its revision. Opt-in trigger rules additionally need task

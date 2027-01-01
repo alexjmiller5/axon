@@ -58,23 +58,6 @@ class Handoffs:
         value = self.record(task)
         return value["phase"] if value else None
 
-    def pending_automatic(self):
-        if self.directory.exists():
-            for path in self.directory.iterdir():
-                if len(path.name) != 64:
-                    continue
-                text = path.read_text()
-                if text in PHASES:
-                    continue
-                value = json.loads(text)
-                task = value["task"]
-                if path != self.path(task):
-                    raise ValueError("Invalid retained task identity")
-                record = self.record(task)
-                # A delivering receipt stays pending after its agent starts the task.
-                if record["automatic"] and not record["settled"] and record["phase"] != "blank":
-                    yield task
-
     @contextmanager
     def lock(self, task: str):
         # A stable lock inode, separate from receipts replaced atomically. Never unlink it.

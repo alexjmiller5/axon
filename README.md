@@ -100,64 +100,23 @@ Set `Requested` again to retry a `Failed` task. A task whose agent is still
 running (worker name `task-<first 16 hex of the id>`) is adopted, never
 launched twice.
 
-## Automatic due tasks (opt-in)
+## Time zone of the newest location fix
 
-Set `AXON_DUE_TASKS_ENABLED=true` and
-`AXON_DUE_TASKS_SINCE=YYYY-MM-DD` to admit an explicit earliest due
-date. The module exposes `dueTasks.enable`, `dueTasks.since` and
-`dueTasks.locationStream` (default `location`). It defaults off; existing
-explicit requests keep their configured task-calendar behavior.
+`axon zone` prints the IANA time zone of the newest valid live OwnTracks fix
+in the configured Soma stream (`AXON_LOCATION_STREAM`, module option
+`locationStream`, default `location`) and exits 1 when none can be read. The
+event timestamp (`tst`), not arrival order, chooses the fix, and old fixes stay
+usable. Coordinates are resolved locally with
+[tzfpy](https://github.com/ringsaturn/tzfpy), without sending them to a
+geocoder; its simplified boundaries can differ near a border. A sensor that
+decides when a day starts (Vagus' due-date rule) can use it as its zone command.
 
-Automatic dispatch selects dated, live `To Do` tasks in lane `AI` whose dispatch
-and agent session history are blank. It uses 05:00 in the timezone of the newest
-valid live OwnTracks fix in the configured Soma stream. The event timestamp
-(`tst`), not arrival order, chooses the fix. Old fixes remain usable indefinitely;
-missing location or a failed stream read holds automatic work. Coordinates are
-resolved locally with [tzfpy](https://github.com/ringsaturn/tzfpy), without sending
-them to a geocoder. Its simplified timezone boundaries can differ near a border.
-The host's IANA timezone database handles daylight saving.
-
-A date-only task becomes eligible at 05:00 on that date. A timestamp uses the
-later of that local morning and its explicit instant; floating timestamps use
-the location zone. Dates are never rewritten. Outages or blockers can delay an
-attempt; once eligible again, an overdue task is attempted once. Reconciliation
-runs at most about 30 seconds apart while healthy, in addition to scan and agent
-startup time. No-quota automatic tasks stay pending for a later pass. Prior
-attempts, Failed/Started rows, task history, all existing holds and uncertain
-receipts prevent automatic relaunch. Explicit `Requested` remains the retry path.
-
-The same task is handed directly to the existing agent pipeline and moves to
-`Started` after delivery. No new task or Synapse classification is created, and
-agent delivery does not complete the task. Blank/delivering/delivered receipts
-protect automatic deliveries across restarts too. Automatic receipts retain
-origin intent and settlement state atomically with the phase; old plain receipts
-remain explicit. A stable per-task advisory lock serializes watcher and CLI
-mutations. Do not remove lock files while a process may be running.
-
-`axon due-preview` prints currently eligible IDs, titles and due dates,
-without patching tasks or launching agents. Missing location/access makes preview
-fail with a nonzero exit instead of reporting an empty backlog. Diagnostics use
-stderr, separate from the JSON result. It enables evaluation only for that
-invocation and still requires an explicit `dueTasks.since` or environment cutoff.
-Review its exact candidate set before enabling the daemon. A preview is a
-snapshot: edits and clock changes are rechecked before actual delivery.
-
-The consumer needs **one additional exact grant**:
-`streams:read:<configured-location-stream>`. This permits only the stream's
-supported read APIs. Use the app's own enrolled credential, never an operator
-credential or another consumer's token. The reader drains indexed changes at
-least every 30 seconds while needed and catches up immediately before automatic
-delivery. It commits a checkpoint, selected timestamp/zone and future observations
-together after a complete successful read. HTTP 413 retries the same page at
-smaller limits down to one object. Failed reads retain the last complete state.
-The snapshot is shared across candidate evaluations. The first read reconstructs
-history once; restart resumes the saved checkpoint. No coordinates or credentials
-are cached on disk. A rejected credential backs off for one hour for automatic
-work, leaving the explicit request loop available.
-
-Source installation, consumer grant enrollment and initial backlog activation
-are separate operations. Keep the scheduler disabled until the package/module
-checks, stream access and reviewed candidate floor are verified.
+The consumer needs one exact grant for it:
+`streams:read:<configured-location-stream>`. The reader commits a checkpoint,
+selected timestamp/zone and future observations together after a complete
+successful read. HTTP 413 retries the same page at smaller limits down to one
+object. Failed reads retain the last complete state. No coordinates or
+credentials are cached on disk.
 
 ## Which agent
 
@@ -209,6 +168,17 @@ outcome is unknown is never repeated: its queue file is kept beside the queue
 as `<key>.uncertain`. `--say` goes into notes and prompts
 verbatim: pass a pointer to the content (an ID, a command to run), never the
 untrusted content itself.
+
+`axon route --template TEMPLATE --key KEY --say TEXT` starts new work instead:
+it copies the row of Soma's `task_templates` table (title, notes, links, tags,
+projects, required agent) into a new task that is To Do, AI, High, due today
+and `Requested`, with the text and the template ID as a dated line in its
+notes. The task ID is derived from the template and the key, so a repeated call
+prints `already created` and changes nothing. It runs in the caller's process
+through the Soma command (`AXON_SOMA_COMMAND`, a JSON argument list, default
+`["soma"]`; module option `somaCommand`) and exits 1 when the template is
+missing, deleted or untitled. The daemon then launches the task like any
+other request.
 
 ## Conversations and Rex tabs
 
@@ -440,17 +410,6 @@ services.axon.triggers = {
       rearm_bytes = 6000000000;
     };
   };
-  weekly-review = {
-    enable = false; # Configure and preview before enabling.
-    taskTemplate = "<soma-task-id>";
-    source = {
-      type = "schedule";
-      time = "09:00";
-      timezone = "America/New_York";
-      weekdays = [ 0 ]; # Monday is 0.
-      catchup_seconds = 900;
-    };
-  };
 };
 ```
 
@@ -486,9 +445,6 @@ your scheduler. Only run one installed rule per name on a host.
   the rule's Rex tab that long after its newest task is completed or canceled.
   It waits for the agent's turn to end and for the same quiet time since that
   turn. A Claude tab with a typed draft or a running shell command stays open.
-- A schedule fires once per local occurrence. It considers the most
-  recent occurrence within its catch-up window. It skips nonexistent
-  spring clock times and uses the first occurrence when the clock falls back.
 - A `command` source takes `argv` and optionally `timeout_seconds` (default
   15). Reuse an installed, read-only check. The runner executes its argument
   vector directly. With `format = "exit-status"`, 0 means matched, 1 means
@@ -498,7 +454,7 @@ your scheduler. Only run one installed rule per name on a host.
   For workflow events, use the run and attempt IDs together. An unavailable
   reading never rearms a condition. Configure credentials through the check's
   own supported auth path.
-- Task templates are live Soma task rows. Use a completed or canceled source
+- A rule's task template is a live Soma task row. Use a completed or canceled source
   row to keep the template out of ordinary dispatch. The runner copies its
   title, notes, body, links, tags, projects, and dependencies when present.
   New tasks use the dispatcher's configured logical date and start as High,
@@ -582,7 +538,7 @@ watch service performs the next attempt on the same task IDs.
 
 The command requires a blank handoff receipt and a still-eligible row without
 an existing session. An uncertain or delivered receipt, a missing receipt,
-an automatic due-task failure, a hold, or a concurrent edit keeps the row out
+a hold or a concurrent edit keeps the row out
 of that run. The dispatcher still records Started only after the agent accepts
 the prompt. A failed row remains in Soma with its failure details.
 
@@ -614,17 +570,17 @@ timeout to allow for the time a surge of requests can spend starting agents.
 
 ### Location checkpoints
 
-Automatic due dispatch requires the hub's indexed stream reader. The owner advances
+`axon zone` requires the hub's indexed stream reader. The owner advances
 one metadata-only bootstrap page with `soma stream index <stream>` until `complete`
 is true; `--reconcile` repeats inventory without invalidating checkpoints. The
 existing records endpoint and exact stream read grant are used. An unready index
-holds automatic work immediately. Dispatch retains a private `location.json` in
+fails the command immediately. Axon retains a private `location.json` in
 its configured state directory, containing a checkpoint, selected timestamp/zone
 and pending future observations, with no coordinates or credentials. All pages
-must complete before the cache is replaced; daemon and previews serialize access.
+must complete before the cache is replaced; concurrent calls serialize access.
 A server checkpoint reset or damaged cache rebuilds safely. A future phone timestamp
 is retained and becomes eligible when the evaluation clock reaches it. Equal event
 times use entry ID and array offset as deterministic ties. More than 10,000 distinct
-future timestamps or 8 MB of state holds work with a capacity error instead of
+future timestamps or 8 MB of state fails with a capacity error instead of
 silently dropping observations. A backward clock change only requires replay if
-it makes the selected location future. Preview never activates automatic dispatch.
+it makes the selected location future.

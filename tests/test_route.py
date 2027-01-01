@@ -1,6 +1,7 @@
 """`axon route`: a message for a task reaches its conversation, or a new agent."""
 
 import json
+import sys
 
 import pytest
 
@@ -139,3 +140,90 @@ def test_a_conversation_is_refused_without_a_daemon_or_a_session(tmp_path, monke
     assert not (tmp_path / "state/routes").exists()
     routed(tmp_path, FakeHub(), monkeypatch)
     assert converse(tmp_path, monkeypatch, "--conversation", "claude", SESSION) == 0
+
+
+TEMPLATE = "c" * 32
+FAKE_SOMA = """
+import json, sys
+from pathlib import Path
+store = Path(sys.argv[1])
+state = json.loads(store.read_text())
+command = sys.argv[2]
+state["calls"].append(command)
+if command == "sync":
+    store.write_text(json.dumps(state))
+    sys.exit(state.get("sync_exit", 0))
+if command == "insert":
+    state["tasks"].extend(json.load(sys.stdin))
+    print("[]")
+elif "FROM task_templates" in sys.argv[3]:
+    print(json.dumps([t for t in state["templates"] if "'" + t["id"] + "'" in sys.argv[3]]))
+else:
+    print(json.dumps([{"id": t["id"]} for t in state["tasks"] if "'" + t["id"] + "'" in sys.argv[3]]))
+store.write_text(json.dumps(state))
+"""
+
+
+def template_route(tmp_path, monkeypatch, *args, templates=None, sync_exit=0):
+    """`axon route --template` against a scripted Soma command; returns exit code and its state."""
+    store, script = tmp_path / "soma.json", tmp_path / "soma.py"
+    script.write_text(FAKE_SOMA)
+    if not store.exists():
+        row = {"id": TEMPLATE, "title": "Clean up", "notes": "Steps.", "links": None}
+        row |= {"tags": '["Chore"]', "project_ids": None, "agent_id": "d" * 32}
+        rows = [row] if templates is None else templates
+        store.write_text(
+            json.dumps({"calls": [], "tasks": [], "templates": rows, "sync_exit": sync_exit})
+        )
+    monkeypatch.setenv("AXON_SOMA_COMMAND", json.dumps([sys.executable, str(script), str(store)]))
+    monkeypatch.setenv("AXON_TIME_ZONE", "UTC")
+    code = cli(["route", *args, "--key", "rule-1", "--say", SAY])
+    return code, json.loads(store.read_text())
+
+
+def test_a_template_becomes_one_requested_task_per_key(tmp_path, monkeypatch, capsys):
+    code, state = template_route(tmp_path, monkeypatch, "--template", TEMPLATE)
+    (task,) = state["tasks"]
+    assert code == 0 and capsys.readouterr().out == f"created {task['id']}\n"
+    assert (
+        task["title"] == "Clean up" and task["tags"] == ["Chore"] and task["agent_id"] == "d" * 32
+    )
+    assert task["notes"].startswith("Steps.\n") and task["notes"].endswith(
+        f"{SAY} (task template {TEMPLATE})"
+    )
+    wanted = {"status": "To Do", "lane": "AI", "priority": "High", "dispatch": "Requested"}
+    assert wanted.items() <= task.items() and task["due_date"] in task["notes"]
+    assert "links" not in task and "project_ids" not in task and state["calls"][-1] == "sync"
+    code, state = template_route(tmp_path, monkeypatch, "--template", TEMPLATE)
+    assert code == 0 and len(state["tasks"]) == 1
+    assert capsys.readouterr().out == f"already created {task['id']}\n"
+
+
+def test_a_failed_sync_does_not_fail_the_creation(tmp_path, monkeypatch):
+    code, state = template_route(tmp_path, monkeypatch, "--template", TEMPLATE, sync_exit=1)
+    assert code == 0 and len(state["tasks"]) == 1
+
+
+@pytest.mark.parametrize("templates", [[], [{"id": TEMPLATE, "title": ""}]])
+def test_a_missing_or_untitled_template_creates_nothing(tmp_path, monkeypatch, templates):
+    code, state = template_route(tmp_path, monkeypatch, "--template", TEMPLATE, templates=templates)
+    assert code == 1 and state["tasks"] == [] and "insert" not in state["calls"]
+
+
+def test_a_template_needs_a_plain_id_and_no_other_target(tmp_path, monkeypatch):
+    for args in (["--template", "x' OR 1"], [TASK, "--template", TEMPLATE]):
+        code, state = template_route(tmp_path, monkeypatch, *args)
+        assert code == 2 and state["calls"] == []
+
+
+def test_zone_prints_the_newest_fix_zone_or_fails(tmp_path, monkeypatch, capsys):
+    from zoneinfo import ZoneInfo
+
+    from test_dispatch import settings
+
+    found = [ZoneInfo("Europe/Paris")]
+    monkeypatch.setattr("axon.main.Settings", lambda: settings(tmp_path))
+    monkeypatch.setattr("axon.main.LocationCalendar.zone", lambda self, now, fresh: found[0])
+    assert cli(["zone"]) == 0 and capsys.readouterr().out == "Europe/Paris\n"
+    found[0] = None
+    assert cli(["zone"]) == 1 and capsys.readouterr().out == ""

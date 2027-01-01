@@ -33,8 +33,8 @@ let
     AXON_RUNTIME = cfg.runtime;
     AXON_CWD = cfg.cwd;
     AXON_PROMPT_FILE = cfg.promptFile;
-    AXON_DUE_TASKS_ENABLED = lib.boolToString cfg.dueTasks.enable;
-    AXON_LOCATION_STREAM = cfg.dueTasks.locationStream;
+    AXON_LOCATION_STREAM = cfg.locationStream;
+    AXON_SOMA_COMMAND = builtins.toJSON cfg.somaCommand;
     AXON_DAY_START_MINUTES = toString cfg.dayStartMinutes;
   }
   // lib.optionalAttrs (cfg.credentialCommand != [ ]) {
@@ -50,7 +50,6 @@ let
     AXON_HEALTHCHECK_URL_COMMAND = builtins.toJSON cfg.healthcheckUrlCommand;
   }
   // lib.optionalAttrs (cfg.triggers != { }) { AXON_TRIGGER_FILE = toString triggerFile; }
-  // optional "AXON_DUE_TASKS_SINCE" cfg.dueTasks.since
   // optional "AXON_TIME_ZONE" cfg.timeZone
   // {
     AXON_REX_SOCKET = cfg.rex.socket;
@@ -188,18 +187,16 @@ in
       description = "Directory each agent session starts in.";
     };
 
-    dueTasks = {
-      enable = lib.mkEnableOption "automatic AI due-task dispatch at 05:00 in the last known location timezone";
-      since = lib.mkOption {
-        type = lib.types.nullOr lib.types.str;
-        default = null;
-        description = "Earliest due date (YYYY-MM-DD) admitted to automatic dispatch. Required to enable; older backlog stays untouched.";
-      };
-      locationStream = lib.mkOption {
-        type = lib.types.str;
-        default = "location";
-        description = "Soma stream carrying live OwnTracks location fixes; needs this consumer's exact streams:read grant.";
-      };
+    locationStream = lib.mkOption {
+      type = lib.types.str;
+      default = "location";
+      description = "Soma stream carrying live OwnTracks location fixes, read by `axon zone`; needs this consumer's exact streams:read grant.";
+    };
+
+    somaCommand = lib.mkOption {
+      type = lib.types.listOf lib.types.str;
+      default = [ "soma" ];
+      description = "Soma command `axon route --template` uses to read the task template and insert the new task.";
     };
 
     triggers = lib.mkOption {
@@ -228,7 +225,7 @@ in
           };
           source = lib.mkOption {
             type = lib.types.attrsOf lib.types.anything;
-            description = "Axon source definition. See the CLI and README for disk, schedule and command formats. Do not put secrets here.";
+            description = "Axon source definition. See the CLI and README for disk and command formats. Do not put secrets here.";
           };
         };
       });
@@ -315,13 +312,10 @@ in
   };
 
   config = lib.mkIf cfg.enable (lib.mkMerge [ {
-    assertions = [ {
-      assertion = !cfg.dueTasks.enable || cfg.dueTasks.since != null;
-      message = "Axon automatic due tasks require dueTasks.since before activation.";
-    } ] ++ lib.mapAttrsToList (name: rule: {
+    assertions = lib.mapAttrsToList (name: rule: {
       assertion = builtins.match "[A-Za-z0-9][A-Za-z0-9_-]{0,63}" name != null
-        && builtins.elem (rule.source.type or null) [ "disk" "schedule" "command" ];
-      message = "Axon trigger ${name} requires a valid name and a disk, schedule, or command source.";
+        && builtins.elem (rule.source.type or null) [ "disk" "command" ];
+      message = "Axon trigger ${name} requires a valid name and a disk or command source.";
     }) cfg.triggers;
 
     # agent-account (on the daemon PATH) starts each Claude worker on a login
